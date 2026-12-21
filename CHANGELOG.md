@@ -18,7 +18,7 @@ First public release of **LRfiles** (Arabic: **ملفات LR**).
 - **Recursive search** in a worker thread with result counts and truncation notice, working in both English and Arabic.
 - **Recycle Bin** backed by the Freedesktop Trash specification, with search and empty-trash support.
 - **Themes:** Light, Dark and **System** (follows the desktop's colour scheme via the XDG desktop portal, updates live, `GTK_THEME` fallback).
-- **Packaging & installation:** distro-aware `install.sh` (user-local and `--system` modes), `.desktop` entry and icons, `packaging/build-packages.sh` producing `.deb`, `.rpm` and portable tarball.
+- **Packaging & installation:** distro-aware `install.sh` (user-local and `--system` modes, works from a checkout or standalone), `.desktop` entry and icons, `packaging/build-packages.sh` producing `.deb`, `.rpm`, portable tarballs and a single self-contained one-line installer (`lrfiles-installer.sh`) with embedded binary, launcher and icons.
 - **Documentation & tests:** README with screenshot gallery and banner, CONTRIBUTING, CODE_OF_CONDUCT, GitHub Actions CI workflow, 37 unit tests, and a 209-check built-in GUI self-test that also generates screenshots.
 
 ### Performance
