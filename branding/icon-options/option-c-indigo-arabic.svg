@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#282473"/>
+      <stop offset="1" stop-color="#0b0a2c"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.28" cy="0.2" r="0.8">
+      <stop offset="0" stop-color="#7775ff" stop-opacity="0.38"/>
+      <stop offset="1" stop-color="#7775ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffe9a8"/>
+      <stop offset="1" stop-color="#e2b24a"/>
+    </linearGradient>
+    <linearGradient id="cream" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff6dd"/>
+      <stop offset="1" stop-color="#f0d9a4"/>
+    </linearGradient>
+    <linearGradient id="indigo" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2f2e94"/>
+      <stop offset="1" stop-color="#131246"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#05041c" flood-opacity="0.5"/>
+    </filter>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="27" fill="url(#bg)"/>
+  <rect x="6" y="6" width="116" height="116" rx="27" fill="url(#glow)"/>
+  <circle cx="100" cy="28" r="1.6" fill="#ffe9a8" opacity="0.8"/>
+  <circle cx="28" cy="86" r="1.3" fill="#ffe9a8" opacity="0.6"/>
+  <circle cx="26" cy="30" r="1.2" fill="#ffe9a8" opacity="0.55"/>
+  <circle cx="103" cy="94" r="1.4" fill="#ffe9a8" opacity="0.5"/>
+  <path d="M22 45 a8 8 0 0 1 8 -8 h20 a7 7 0 0 1 5.5 2.7 l5 6.3 h30.5 a8 8 0 0 1 8 8 v36 a8 8 0 0 1 -8 8 H30 a8 8 0 0 1 -8 -8 z" fill="url(#gold)" filter="url(#shadow)"/>
+  <path d="M19 57 a7 7 0 0 1 6.9 -6 h75.2 a8 8 0 0 1 7.8 9.8 l-6.3 27.5 a8 8 0 0 1 -7.8 6.2 H26 a7 7 0 0 1 -7 -7 z" fill="url(#cream)"/>
+  <path d="M27 57 h73" stroke="#fffdf5" stroke-width="2" fill="none" opacity="0.9" stroke-linecap="round"/>
+  <g transform="translate(63 77)">
+    <path d="M0 -13 L13 0 L0 13 L-13 0 Z" fill="url(#indigo)"/>
+    <path d="M0 -13 L13 0 L0 13 L-13 0 Z" fill="url(#indigo)" transform="rotate(45)"/>
+    <circle r="3.4" fill="url(#gold)"/>
+  </g>
+</svg>

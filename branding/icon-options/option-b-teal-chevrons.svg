@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#12a8bd"/>
+      <stop offset="1" stop-color="#075985"/>
+    </linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e2f6fb"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#0e7490"/>
+      <stop offset="1" stop-color="#1d4ed8"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="2.5" stdDeviation="3.5" flood-color="#032f45" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="27" fill="url(#bg)"/>
+  <path d="M6 78 C 34 64, 92 102, 122 58 L 122 95 A 27 27 0 0 1 95 122 L 33 122 A 27 27 0 0 1 6 95 Z" fill="#ffffff" opacity="0.08"/>
+  <path d="M24 42 a8 8 0 0 1 8 -8 h19 a7 7 0 0 1 5.4 2.7 l5.2 6.3 h33.4 a8 8 0 0 1 8 8 v34 a8 8 0 0 1 -8 8 H32 a8 8 0 0 1 -8 -8 z" fill="#ffffff" opacity="0.45"/>
+  <path d="M19 57 a7 7 0 0 1 6.9 -6 h76.2 a8 8 0 0 1 7.8 9.8 l-6.2 26.5 a8 8 0 0 1 -7.8 6.2 H26 a7 7 0 0 1 -7 -7 z" fill="url(#front)" filter="url(#shadow)"/>
+  <path d="M27.5 56.5 h72" stroke="#ffffff" stroke-width="2" fill="none" opacity="0.9" stroke-linecap="round"/>
+  <polyline points="47,67 62,77.5 47,88" fill="none" stroke="url(#accent)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <polyline points="68,67 83,77.5 68,88" fill="none" stroke="url(#accent)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>
+</svg>

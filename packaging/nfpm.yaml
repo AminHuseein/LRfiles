@@ -1,0 +1,55 @@
+# nfpm configuration for building .deb and .rpm packages of LRfiles.
+# packaging/build-packages.sh fills in __VERSION__ and __ARCH__ and runs nfpm.
+name: lrfiles
+arch: "__ARCH__"
+platform: linux
+version: "__VERSION__"
+release: "1"
+section: utils
+priority: optional
+maintainer: "LRfiles contributors"
+vendor: "LRfiles"
+homepage: "https://github.com/AminHuseein/LRfiles"
+license: "MIT"
+description: |
+  LRfiles — a Windows Explorer–style file manager for Linux with full Arabic
+  support (RTL layout, Arabic text shaping and search), tabs, This PC with
+  mounted/unmounted drives, Recycle Bin, Quick Look, Undo and more.
+contents:
+  - src: target/release/lrfiles
+    dst: /usr/bin/lrfiles
+    file_info:
+      mode: 0755
+  - src: assets/org.lrfiles.LRfiles.desktop
+    dst: /usr/share/applications/org.lrfiles.LRfiles.desktop
+    file_info:
+      mode: 0644
+  - src: assets/org.lrfiles.LRfiles.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/org.lrfiles.LRfiles.svg
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/lrfiles/LICENSE
+    file_info:
+      mode: 0644
+overrides:
+  deb:
+    depends:
+      - libgtk-4-1 (>= 4.10)
+      - libglib2.0-0
+      - libc6
+    recommends:
+      - udisks2
+      - util-linux
+      - 7zip | p7zip-full | zip
+      - unzip
+  rpm:
+    depends:
+      - gtk4 >= 4.10
+      - glib2
+      - glibc
+    recommends:
+      - udisks2
+      - util-linux
+      - p7zip
+      - unzip

@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=LRfiles
+Name[ar]=ملفات LR
+GenericName=File Manager
+GenericName[ar]=مدير الملفات
+Comment=A Windows Explorer–style file manager with complete Arabic support
+Comment[ar]=مدير ملفات بأسلوب مستكشف Windows مع دعم كامل للغة العربية
+Exec=lrfiles
+Icon=org.lrfiles.LRfiles
+Terminal=false
+Categories=System;FileTools;FileManager;
+Keywords=files;manager;explorer;folder;browser;arabic;lr;
+Keywords[ar]=ملفات;مدير;مستكشف;مجلد;تصفح;عربي;
+StartupNotify=true
+StartupWMClass=org.lrfiles.LRfiles
