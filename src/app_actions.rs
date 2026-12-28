@@ -586,6 +586,30 @@ impl App {
         let loc = self.current_location();
         self.setup_monitor(&loc);
         self.refresh_chrome();
+        self.apply_pending_launch_selection();
+    }
+
+    /// After the initial folder loads, select a file passed on the command line
+    /// (e.g. from `xdg-open` / "Show in folder") and optionally show its properties.
+    fn apply_pending_launch_selection(self: &Rc<Self>) {
+        let Some(path) = self.pending_select.borrow_mut().take() else {
+            self.pending_properties.set(false);
+            return;
+        };
+        let want_properties = self.pending_properties.replace(false);
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        if self.current_local_dir().as_deref() != Some(parent) {
+            return;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            return;
+        };
+        if self.select_names(&[name]) > 0 && want_properties {
+            let entries = self.selected_entries();
+            self.open_properties(entries);
+        }
     }
 
     pub fn refresh_current(self: &Rc<Self>, manual: bool, select: Option<Vec<PathBuf>>) {

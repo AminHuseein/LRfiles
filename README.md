@@ -201,6 +201,28 @@ cd LRfiles
 
 You can also pass `PREFIX=/some/prefix ./install.sh --system` for a custom system prefix.
 
+### Using LRfiles as your default file manager
+
+After installing, make LRfiles the default handler for folders:
+
+- **KDE Plasma:** System Settings → Default Applications → File manager → **LRfiles**.
+- **GNOME / XFCE / other desktops:** in the default-applications settings, or from a terminal:
+
+  ```bash
+  xdg-mime default org.lrfiles.LRfiles.desktop inode/directory
+  ```
+
+The desktop entry registers LRfiles for `inode/directory` and accepts `%U` paths/URIs, so **qBittorrent**, **xdg-open**, **kde-open** and similar apps open folders in LRfiles. LRfiles also accepts a path or `file://` URI on the command line: `lrfiles ~/Downloads/file.zip` opens the containing folder with the file selected.
+
+Browsers based on Chromium (**Brave**, Chrome, Electron apps, …) use the freedesktop **`org.freedesktop.FileManager1`** D-Bus interface for “Show in folder”. LRfiles ships an on-demand D-Bus service for it (`lrfiles --file-manager1`) which is installed automatically by `install.sh` and the one-line installer:
+
+- LRfiles opens the request when it is the default handler for `inode/directory`.
+- If you switch your default file manager back to Dolphin (or another file manager), requests are delegated to that configured default automatically.
+- On KDE Plasma, the installer redirects KDE's hidden `plasma-dolphin.service` background daemon to this handler via a reversible per-user systemd drop-in (`~/.config/systemd/user/plasma-dolphin.service.d/lrfiles.conf`); uninstalling LRfiles removes the drop-in and restarts the Dolphin daemon.
+- The installer also refreshes KDE's MIME/application cache (`kbuildsycoca6`) so no logout is needed.
+
+> If you installed an older version, run the installer again (or `./install.sh` in a checkout) and restart any already-open LRfiles window so the new binary is used.
+
 ### Distribution packages (.deb, .rpm) and tarball
 
 `packaging/build-packages.sh` builds ready-to-install packages and installers from the source tree:
@@ -223,11 +245,11 @@ Then install the package with your distribution's package manager:
 
 ```bash
 # Debian / Ubuntu / Mint
-sudo apt install ./dist/lrfiles_1.0.0_amd64.deb
+sudo apt install ./dist/lrfiles_1.0.1_amd64.deb
 
 # Fedora / RHEL / openSUSE
-sudo dnf install ./dist/lrfiles-1.0.0-1.amd64.rpm
-# or: sudo zypper install ./dist/lrfiles-1.0.0-1.amd64.rpm
+sudo dnf install ./dist/lrfiles-1.0.1-1.amd64.rpm
+# or: sudo zypper install ./dist/lrfiles-1.0.1-1.amd64.rpm
 ```
 
 The packages install `/usr/bin/lrfiles`, the desktop entry and icons, the MIT license under `/usr/share/licenses/lrfiles/`, and declare the GTK 4.10+ and optional drive-tool dependencies. The generated `dist/` folder is ignored by git; attach these files (including `lrfiles-installer.sh`, `lrfiles-linux-<arch>.tar.gz` and `SHA256SUMS`) to a GitHub release so the one-line installer keeps working.
@@ -247,8 +269,11 @@ cargo build --release
 Useful command-line options:
 
 ```text
-lrfiles [OPTIONS]
+lrfiles [OPTIONS] [PATH|URI]
+    <PATH|URI>                     Folder to open, or a file whose folder is opened with it selected
     --dir <PATH>                   Folder to open
+    --select <PATH>                Open the containing folder and select PATH
+    --show-properties              Open Properties for the selected item
     --lang <en|ar>                 Interface language (English or Arabic)
     --theme <light|dark|system>    Colour theme (system follows the desktop)
     --config <PATH>                Use a specific configuration file
@@ -262,6 +287,8 @@ Examples:
 
 ```bash
 ./target/release/lrfiles --dir ~/Downloads --lang ar --theme light
+./target/release/lrfiles ~/Downloads/archive.zip     # open Downloads and select archive.zip
+./target/release/lrfiles file:///tmp                   # file:// URIs work too
 ./target/release/lrfiles --theme system --selftest --shots /tmp/lr-shots
 ```
 
@@ -273,7 +300,7 @@ Examples:
 cargo test
 ```
 
-The 37 unit tests cover i18n completeness (all messages in English and Arabic), plural/phrase formatting, config loading/saving and legacy migration, theme mode parsing, hidden extensions, natural name formatting, This PC location round-tripping, `lsblk` drive parsing/filtering (system partitions, EFI/recovery partitions, mounted vs unmounted drives, removable chips), and tab strip layout/drop-slot maths for LTR and RTL.
+The 39 unit tests cover i18n completeness (all messages in English and Arabic), plural/phrase formatting, config loading/saving and legacy migration, theme mode parsing, hidden extensions, natural name formatting, This PC location round-tripping, `lsblk` drive parsing/filtering (system partitions, EFI/recovery partitions, mounted vs unmounted drives, removable chips), `org.freedesktop.FileManager1` D-Bus argument/URI parsing, and tab strip layout/drop-slot maths for LTR and RTL.
 
 ### Built-in GUI self-test
 
@@ -290,13 +317,14 @@ The self-test runs the real GTK application in an isolated environment:
 - **This PC & drives:** to stay deterministic and never touch real partitions, the self-test puts a small fake `lsblk` and `udisksctl` (in the throw-away base directory) first on `PATH`. The fake `lsblk` describes four drives: the system drive, a mounted removable “Work USB”, and unmounted “Data Disk” (NTFS) and “Backup” (ext4) drives. Checked behaviours: opening This PC (English, Arabic RTL, dark), folder tiles, drive cards with usage bars/chips/eject buttons, the “Show unmounted drives” checkbox (on by default; unchecking hides unmounted drives from both the page and the sidebar; re-checking restores them), drive properties dialog, drive context menu, Up from `/` to This PC, address-bar and sidebar access to This PC, **clicking an unmounted drive card mounts it via `udisksctl` and opens the mount point**, Up from a mounted drive root returns to This PC, the mounted card gains a usage bar and eject button, **clicking the eject button unmounts it back to “Not mounted”**, and the drive watcher notices drives mounted or removed by another program.
 - **Tabs & smooth reordering:** the first tab sits at the leading edge of the title bar in English (left) and at the leading edge (right) in Arabic RTL, with no stray blank space or duplicate centred title. The tab gesture logic is driven directly in the self-test (with real pointer motion ignored while it does so): pressing a tab body claims the press and clicking it switches tabs; pressing the close button is *not* claimed, so the close button still receives its click; a small move stays below the drag threshold; dragging the active "This PC" tab lifts it with the `dragging` class, keeps it under the pointer, and the other tabs are observed passing through **intermediate positions** on their way to their new slots (proving the smooth slide rather than an instant jump); a mid-drag screenshot shows the floating tab with its shadow while the others slide aside (`32_en_tab_drag_mid.png`); releasing starts the settle animation, commits the order when it finishes, and keeps the tab active (`31_en_tabs_reordered.png`). Moving the active tab or an inactive tab via the same reorder path keeps the right tab active.
 - **Global shortcuts:** the main window carries a global `GtkShortcutController` containing all 22 app shortcuts (Copy, Paste, Select all, Undo, tabs, F2, Delete, F5, Ctrl+F, Ctrl+L, Alt+arrows, Alt+Enter, F1, Ctrl+H, …), checked by inspecting the controller attached to the window; the text-field checks below activate the same app actions through the window's action group.
+- **File path argument:** loading with a pending file path selects exactly that file after the folder loads (file paths passed by `xdg-open`, browsers, or `--select`).
 - **Text-field shortcuts:** with the search box focused, `Ctrl+A` selects its text while the file selection is untouched; `Ctrl+C` copies the search text to the clipboard (verified by reading it back) without touching the file clipboard; `Delete` removes the selected search text without affecting files. With the address bar focused, `Ctrl+V` pastes clipboard text into the address field and `Ctrl+X` cuts the selected address text, again without touching the file clipboard.
 - **Extra features:** Quick Look text preview and binary “no preview” fallback, Undo for rename / new folder / Recycle Bin delete / copy / move, Duplicate tab, Close other tabs, Close tabs to the right, Reopen closed tab, tab context menu, Select none & Invert selection, Show file name extensions toggle, single-click toggle across all views, and Compress to ZIP → Extract here round-trip (when archive tools are available).
 - It writes `selftest-report.txt` and PNG screenshots of each state (English and Arabic, light and dark, details/icons/list, search, This PC in light/dark and Arabic RTL, tabs including mid-drag, drive properties/menu, Quick Look, properties, dialogs, and RTL popovers) into the `--shots` directory. Popup screenshots wait for the popover to be mapped and sized first, and captures retry briefly, so the test is not timing-sensitive in release builds.
 - The real `udisksctl`/`lsblk` code paths are identical outside the self-test; only the `PATH` entries and the `LRFILES_SELFTEST_MOUNT_ROOT` mount-path hook differ while the self-test runs.
 - Exit code is `0` only when every check passes.
 
-Latest verified run: **209/209 checks passed** (release build, run twice), with 36 screenshots and 37 passing unit tests.
+Latest verified run: **210/210 checks passed** (release build), with 36 screenshots and 39 passing unit tests.
 
 ## Project layout
 
@@ -304,7 +332,8 @@ Latest verified run: **209/209 checks passed** (release build, run twice), with 
 | --- | --- |
 | `src/main.rs` | CLI parsing, isolation setup for self-test, GTK application startup. |
 | `src/app.rs` | Application state, window/title bar/command bar/nav bar/sidebar construction, view factories, header buttons, system theme watching, UI refresh. |
-| `src/app_actions.rs` | Navigation, search, clipboard/paste, rename/new/delete/trash, properties, Undo, Quick Look, archive actions, menus, dialogs wiring, application actions and shortcuts (including text-field-aware editing shortcuts). |
+| `src/app_actions.rs` | Navigation, search, clipboard/paste, rename/new/delete/trash, properties, Undo, Quick Look, archive actions, menus, dialogs wiring, application actions and shortcuts (including text-field-aware editing shortcuts), startup file selection. |
+| `src/filemanager1.rs` | On-demand `org.freedesktop.FileManager1` D-Bus service (`--file-manager1`): opens LRfiles when it is the default folder handler and delegates to the configured default file manager otherwise. |
 | `src/tabs.rs` | Fixed-layout tab strip, Chrome-style drag reordering with smooth slide/settle animation, LTR/RTL layout and drop-slot maths. |
 | `src/thispc.rs` | This PC page (folder tiles + drive cards), “Show unmounted drives”, drive polling, mounting/unmounting with `udisksctl`, drive context menu and drive properties. |
 | `src/model.rs` | `Entry`, `Location` (folders, This PC, Recycle Bin), directory listing, sorting, search (sync and worker-thread variant), Recursive Trash reading, drive listing from `lsblk` (`DriveInfo`, `parse_lsblk`, `list_drives`) with GIO volume fallback, formatting helpers (sizes, dates, types, plurals). |

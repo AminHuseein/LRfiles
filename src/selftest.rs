@@ -516,6 +516,26 @@ pub fn run(app: &Rc<App>) -> i32 {
         );
     }
 
+    // ---- File path argument selects the file in its containing folder ----
+    {
+        app.clear_selection();
+        *app.pending_select.borrow_mut() = Some(fixture.join("text.txt"));
+        app.load_current(false, None);
+        h.settle(80);
+        let selected_ok = app.selected_names_contains("text.txt");
+        let selected_names: Vec<String> = app
+            .selected_entries()
+            .into_iter()
+            .map(|e| e.name.clone())
+            .collect();
+        h.check(
+            "file path argument opens its folder and selects the file",
+            selected_ok && selected_names == vec!["text.txt".to_string()],
+            format!("selected={selected_names:?}"),
+        );
+        app.clear_selection();
+    }
+
     // ------------------------------------------------------------------
     // Listing, sorting
     // ------------------------------------------------------------------

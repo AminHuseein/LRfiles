@@ -9,6 +9,7 @@ mod app;
 mod app_actions;
 mod config;
 mod dialogs;
+mod filemanager1;
 mod fsops;
 mod i18n;
 mod model;
@@ -22,15 +23,22 @@ use std::path::PathBuf;
 
 use app::{App, Launch};
 use config::ThemeMode;
+use gio::prelude::FileExt;
 
 const HELP: &str = "\
 LRfiles — Windows Explorer–style file manager with full Arabic support
 
 USAGE:
-    lrfiles [OPTIONS]
+    lrfiles [OPTIONS] [PATH|URI]
+
+ARGS:
+    <PATH|URI>                     Folder to open, or a file whose folder should be
+                                   opened with the file selected (file:// URIs work)
 
 OPTIONS:
     --dir <PATH>                   Folder to open
+    --select <PATH>                Open the containing folder and select PATH
+    --show-properties              Open Properties for the selected item
     --lang <en|ar>                 Interface language (English or Arabic)
     --theme <light|dark|system>    Colour theme (system follows the desktop)
     --config <PATH>                Use a specific configuration file
@@ -59,6 +67,9 @@ pub(crate) fn timing_mark(label: &str) {
 fn default_launch() -> Launch {
     Launch {
         dir: None,
+        select: None,
+        show_properties: false,
+        file_manager1: false,
         lang: None,
         theme: None,
         selftest: false,
@@ -68,9 +79,38 @@ fn default_launch() -> Launch {
     }
 }
 
+/// Turn a command-line path or file:// URI into a local path.
+fn arg_to_path(arg: &str) -> PathBuf {
+    if arg.starts_with("file://") {
+        if let Some(p) = gtk::gio::File::for_uri(arg).path() {
+            return p;
+        }
+    }
+    PathBuf::from(arg)
+}
+
+/// A folder opens directly; a file opens its containing folder and selects it.
+fn set_launch_target(launch: &mut Launch, path: PathBuf) {
+    if path.is_dir() {
+        launch.dir = Some(path);
+        launch.select = None;
+    } else if path.exists() {
+        let parent = path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("/"));
+        launch.dir = Some(parent);
+        launch.select = Some(path);
+    } else {
+        launch.dir = Some(path);
+        launch.select = None;
+    }
+}
+
 fn parse_args() -> Launch {
     let mut launch = default_launch();
     let mut args = std::env::args().skip(1);
+    let mut positional_seen = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -82,10 +122,19 @@ fn parse_args() -> Launch {
                 std::process::exit(0);
             }
             "--selftest" => launch.selftest = true,
+            "--file-manager1" => launch.file_manager1 = true,
+            "--show-properties" => launch.show_properties = true,
             "--dir" => match args.next() {
-                Some(v) => launch.dir = Some(PathBuf::from(v)),
+                Some(v) => launch.dir = Some(arg_to_path(&v)),
                 None => {
                     eprintln!("error: --dir requires a path");
+                    std::process::exit(2);
+                }
+            },
+            "--select" => match args.next() {
+                Some(v) => set_launch_target(&mut launch, arg_to_path(&v)),
+                None => {
+                    eprintln!("error: --select requires a path");
                     std::process::exit(2);
                 }
             },
@@ -124,6 +173,20 @@ fn parse_args() -> Launch {
                 }
             },
             "--save-config" => launch.save_config = true,
+            "--" => {
+                if let Some(v) = args.next() {
+                    if !positional_seen {
+                        set_launch_target(&mut launch, arg_to_path(&v));
+                    }
+                }
+                break;
+            }
+            other if !other.starts_with('-') => {
+                if !positional_seen {
+                    set_launch_target(&mut launch, arg_to_path(other));
+                    positional_seen = true;
+                }
+            }
             other => {
                 eprintln!("error: unknown option '{other}'");
                 eprintln!("Try 'lrfiles --help' for more information.");
@@ -138,6 +201,12 @@ fn main() {
     timing_mark("main() start");
     let mut launch = parse_args();
     timing_mark("args parsed");
+
+    // On-demand D-Bus service for org.freedesktop.FileManager1 ("Show in folder"
+    // in Chromium/Brave and other apps). Does not initialise GTK.
+    if launch.file_manager1 {
+        std::process::exit(filemanager1::run_service());
+    }
 
     if launch.selftest {
         // Isolate the self-test from the user's real configuration, home and trash.

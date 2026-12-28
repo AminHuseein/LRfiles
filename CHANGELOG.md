@@ -2,6 +2,17 @@
 
 All notable changes to LRfiles are documented in this file.
 
+## [1.0.1] - 2026-12-28
+
+### Fixed
+
+- **Default file manager integration:** opening folders from Brave/Chromium (“Show in folder”), qBittorrent, `xdg-open`, `kde-open`, `gio open` and similar apps now opens LRfiles instead of always falling back to Dolphin.
+  - The desktop entry now registers `MimeType=inode/directory;` and uses `Exec=lrfiles %U`; installed launchers point to the absolute binary path with `%U`.
+  - LRfiles accepts folder/file paths and `file://` URIs on the command line, opens a file's containing folder and selects the file (`--select`, `--show-properties`).
+  - Added the on-demand `org.freedesktop.FileManager1` D-Bus service (`lrfiles --file-manager1`), which handles Chromium/Brave “Show in folder” requests for LRfiles when it is the default, and delegates to the configured default file manager otherwise.
+  - Installers install the user D-Bus service, refresh KDE's MIME cache (`kbuildsycoca6`), and on KDE redirect KDE's hidden `plasma-dolphin.service` daemon to the handler via a reversible per-user systemd drop-in. Uninstall restores the Dolphin daemon.
+- Added unit tests for FileManager1 argument handling and a GUI self-test check for initial file selection (39 unit tests, 210 self-test checks).
+
 ## [1.0.0] - 2026-12-21
 
 First public release of **LRfiles** (Arabic: **ملفات LR**).

@@ -126,6 +126,66 @@ refresh_caches() {
     if [[ -d "$ICON_BASE" ]] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
         run gtk-update-icon-cache -q -t "$ICON_BASE" >/dev/null 2>&1 || true
     fi
+    if [[ "$(id -u)" -ne 0 ]]; then
+        if command -v kbuildsycoca6 >/dev/null 2>&1; then
+            kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
+        elif command -v kbuildsycoca5 >/dev/null 2>&1; then
+            kbuildsycoca5 --noincremental >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
+# org.freedesktop.FileManager1 D-Bus service (used by Chromium/Brave "Show in
+# folder" and similar apps). It delegates to whichever file manager is set as
+# the default for inode/directory, so LRfiles handles it when it is the default
+# and other file managers keep working when the user switches back.
+install_file_manager1_service() {
+    local svc_dir="$DATA_DIR/dbus-1/services"
+    local exec_quoted tmp
+    exec_quoted="$(desktop_exec_quote "$BIN_PATH")"
+    tmp="$(mktemp)"
+    {
+        echo "[D-BUS Service]"
+        echo "Name=org.freedesktop.FileManager1"
+        echo "Exec=$exec_quoted --file-manager1"
+    } > "$tmp"
+    run install -d "$svc_dir"
+    run install -m 0644 "$tmp" "$svc_dir/org.freedesktop.FileManager1.service"
+    rm -f "$tmp"
+    if [[ "$(id -u)" -ne 0 ]] && command -v systemctl >/dev/null 2>&1; then
+        if systemctl --user list-unit-files --no-legend plasma-dolphin.service 2>/dev/null | grep -q '^plasma-dolphin\.service'; then
+            local cfg_base="${XDG_CONFIG_HOME:-$HOME/.config}"
+            local dropin_dir="$cfg_base/systemd/user/plasma-dolphin.service.d"
+            mkdir -p "$dropin_dir"
+            {
+                echo "[Service]"
+                echo "ExecStart="
+                echo "ExecStart=$exec_quoted --file-manager1"
+            } > "$dropin_dir/lrfiles.conf"
+            systemctl --user unmask plasma-dolphin.service >/dev/null 2>&1 || true
+            systemctl --user daemon-reload >/dev/null 2>&1 || true
+            systemctl --user stop plasma-dolphin.service >/dev/null 2>&1 || true
+            echo "    KDE Dolphin background service redirected so 'Show in folder' follows your default file manager"
+        fi
+    fi
+}
+
+remove_file_manager1_service() {
+    local svc_dir="$DATA_DIR/dbus-1/services"
+    run rm -f "$svc_dir/org.freedesktop.FileManager1.service"
+    if [[ "$(id -u)" -ne 0 ]] && command -v systemctl >/dev/null 2>&1; then
+        local cfg_base="${XDG_CONFIG_HOME:-$HOME/.config}"
+        local dropin_dir="$cfg_base/systemd/user/plasma-dolphin.service.d"
+        if [[ -f "$dropin_dir/lrfiles.conf" ]]; then
+            rm -f "$dropin_dir/lrfiles.conf"
+            rmdir "$dropin_dir" 2>/dev/null || true
+            if systemctl --user list-unit-files --no-legend plasma-dolphin.service 2>/dev/null | grep -q '^plasma-dolphin\.service'; then
+                systemctl --user daemon-reload >/dev/null 2>&1 || true
+                systemctl --user unmask plasma-dolphin.service >/dev/null 2>&1 || true
+                systemctl --user start plasma-dolphin.service >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
 }
 
 desktop_exec_quote() {
@@ -214,6 +274,7 @@ if [[ "$ACTION" == "uninstall" ]]; then
     for size in 128 256; do
         run rm -f "$ICON_BASE/${size}x${size}/apps/$APP_ID.png" 2>/dev/null || true
     done
+    remove_file_manager1_service
     refresh_caches
     echo "$APP_NAME uninstalled ($SCOPE)."
     echo "Your settings in ${XDG_CONFIG_HOME:-$HOME/.config}/lrfiles were left untouched."
@@ -268,7 +329,7 @@ run install -m 0755 "$SRC_BIN" "$BIN_PATH"
 # ~/.local/bin is not in the desktop session's PATH.
 EXEC_VALUE="$(desktop_exec_quote "$BIN_PATH")"
 TMP_DESKTOP="$(mktemp --suffix=.desktop)"
-awk -v exec_line="Exec=$EXEC_VALUE" '{ if ($0 ~ /^Exec=/) print exec_line; else print }' "$SRC_DESKTOP" > "$TMP_DESKTOP"
+awk -v exec_line="Exec=$EXEC_VALUE %U" '{ if ($0 ~ /^Exec=/) print exec_line; else print }' "$SRC_DESKTOP" > "$TMP_DESKTOP"
 if command -v desktop-file-validate >/dev/null 2>&1; then
     if ! desktop-file-validate "$TMP_DESKTOP" >/dev/null; then
         echo "error: generated desktop entry failed validation." >&2
@@ -293,6 +354,7 @@ for size in 128 256; do
         rm -f "$TMP_PNG"
     fi
 done
+install_file_manager1_service
 refresh_caches
 
 if ! command -v udisksctl >/dev/null 2>&1; then

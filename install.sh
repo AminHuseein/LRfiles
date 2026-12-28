@@ -164,6 +164,74 @@ refresh_caches() {
     if [[ -d "$ICON_BASE" ]] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
         run gtk-update-icon-cache -q -t "$ICON_BASE" >/dev/null 2>&1 || true
     fi
+    # KDE caches MIME associations and application menus; refresh so LRfiles is
+    # registered as an inode/directory handler right away (no logout needed).
+    if [[ "$(id -u)" -ne 0 ]]; then
+        if command -v kbuildsycoca6 >/dev/null 2>&1; then
+            kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
+        elif command -v kbuildsycoca5 >/dev/null 2>&1; then
+            kbuildsycoca5 --noincremental >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
+# Install the org.freedesktop.FileManager1 D-Bus service. Browsers such as
+# Chromium/Brave use this interface for "Show in folder"; our on-demand service
+# opens LRfiles when it is the default handler for inode/directory and
+# delegates to the configured default file manager otherwise.
+install_file_manager1_service() {
+    local svc_dir="$DATA_DIR/dbus-1/services"
+    local exec_quoted tmp
+    exec_quoted="$(desktop_exec_quote "$BIN_PATH")"
+    tmp="$(mktemp)"
+    {
+        echo "[D-BUS Service]"
+        echo "Name=org.freedesktop.FileManager1"
+        echo "Exec=$exec_quoted --file-manager1"
+    } > "$tmp"
+    run install -d "$svc_dir"
+    run install -m 0644 "$tmp" "$svc_dir/org.freedesktop.FileManager1.service"
+    rm -f "$tmp"
+
+    # KDE starts plasma-dolphin.service at login and that daemon permanently owns
+    # org.freedesktop.FileManager1, bypassing the default file manager. Redirect
+    # that user service to our on-demand FileManager1 handler via a drop-in
+    # override (reversible on uninstall). Our handler opens LRfiles when it is
+    # the default and otherwise delegates to the configured default file manager.
+    if [[ "$(id -u)" -ne 0 ]] && command -v systemctl >/dev/null 2>&1; then
+        if systemctl --user list-unit-files --no-legend plasma-dolphin.service 2>/dev/null | grep -q '^plasma-dolphin\.service'; then
+            local cfg_base="${XDG_CONFIG_HOME:-$HOME/.config}"
+            local dropin_dir="$cfg_base/systemd/user/plasma-dolphin.service.d"
+            mkdir -p "$dropin_dir"
+            {
+                echo "[Service]"
+                echo "ExecStart="
+                echo "ExecStart=$exec_quoted --file-manager1"
+            } > "$dropin_dir/lrfiles.conf"
+            systemctl --user unmask plasma-dolphin.service >/dev/null 2>&1 || true
+            systemctl --user daemon-reload >/dev/null 2>&1 || true
+            systemctl --user stop plasma-dolphin.service >/dev/null 2>&1 || true
+            echo "    KDE Dolphin background service redirected so 'Show in folder' follows your default file manager"
+        fi
+    fi
+}
+
+remove_file_manager1_service() {
+    local svc_dir="$DATA_DIR/dbus-1/services"
+    run rm -f "$svc_dir/org.freedesktop.FileManager1.service"
+    if [[ "$(id -u)" -ne 0 ]] && command -v systemctl >/dev/null 2>&1; then
+        local cfg_base="${XDG_CONFIG_HOME:-$HOME/.config}"
+        local dropin_dir="$cfg_base/systemd/user/plasma-dolphin.service.d"
+        if [[ -f "$dropin_dir/lrfiles.conf" ]]; then
+            rm -f "$dropin_dir/lrfiles.conf"
+            rmdir "$dropin_dir" 2>/dev/null || true
+            if systemctl --user list-unit-files --no-legend plasma-dolphin.service 2>/dev/null | grep -q '^plasma-dolphin\.service'; then
+                systemctl --user daemon-reload >/dev/null 2>&1 || true
+                systemctl --user unmask plasma-dolphin.service >/dev/null 2>&1 || true
+                systemctl --user start plasma-dolphin.service >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
 }
 
 # Quote a single executable path for the Exec= key of a desktop entry.
@@ -281,7 +349,7 @@ install_tree() {
     local exec_value tmp_desktop
     exec_value="$(desktop_exec_quote "$BIN_PATH")"
     tmp_desktop="$(mktemp --suffix=.desktop)"
-    awk -v exec_line="Exec=$exec_value" '{ if ($0 ~ /^Exec=/) print exec_line; else print }' "$src_desktop" > "$tmp_desktop"
+    awk -v exec_line="Exec=$exec_value %U" '{ if ($0 ~ /^Exec=/) print exec_line; else print }' "$src_desktop" > "$tmp_desktop"
     if command -v desktop-file-validate >/dev/null 2>&1; then
         if ! desktop-file-validate "$tmp_desktop" >/dev/null; then
             echo "error: generated desktop entry failed validation." >&2
@@ -308,6 +376,7 @@ install_tree() {
             rm -f "$tmp_png"
         fi
     done
+    install_file_manager1_service
     refresh_caches
 }
 
@@ -316,6 +385,7 @@ if [[ "$ACTION" == "uninstall" ]]; then
     for size in 128 256; do
         run rm -f "$ICON_BASE/${size}x${size}/apps/$APP_ID.png" 2>/dev/null || true
     done
+    remove_file_manager1_service
     refresh_caches
     echo "$APP_NAME uninstalled ($SCOPE)."
     echo "Your settings in ${XDG_CONFIG_HOME:-$HOME/.config}/lrfiles were left untouched."

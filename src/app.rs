@@ -27,6 +27,13 @@ pub const SIZE_COL_W: i32 = 96;
 #[derive(Clone, Debug)]
 pub struct Launch {
     pub dir: Option<PathBuf>,
+    /// File to select after the initial folder is loaded (used when a file
+    /// path/URI is passed on the command line or by org.freedesktop.FileManager1).
+    pub select: Option<PathBuf>,
+    /// Open the Properties dialog for the initially selected item.
+    pub show_properties: bool,
+    /// Internal: run the org.freedesktop.FileManager1 D-Bus service mode.
+    pub file_manager1: bool,
     pub lang: Option<Lang>,
     pub theme: Option<ThemeMode>,
     pub selftest: bool,
@@ -195,6 +202,10 @@ pub struct App {
     /// Optional override of the desktop's colour scheme (used by the self-test
     /// to simulate the desktop switching between dark and light).
     pub system_dark_override: RefCell<Option<bool>>,
+    /// Item to select after the first folder load (from the command line / D-Bus).
+    pub pending_select: RefCell<Option<PathBuf>>,
+    /// Open Properties for the pending selected item after the first load.
+    pub pending_properties: Cell<bool>,
 }
 
 /// Orders two entries for the shared `SortListModel`.
@@ -453,6 +464,8 @@ impl App {
             search_truncated: false,
         };
 
+        let pending_select = launch.select.clone().filter(|p| p.is_file());
+        let pending_properties = launch.show_properties && pending_select.is_some();
         Rc::new(App {
             action_group: gio::SimpleActionGroup::new(),
             main_loop: glib::MainLoop::new(None, false),
@@ -487,6 +500,8 @@ impl App {
             dark_now: Cell::new(false),
             portal_conn: RefCell::new(None),
             system_dark_override: RefCell::new(None),
+            pending_select: RefCell::new(pending_select),
+            pending_properties: Cell::new(pending_properties),
         })
     }
 

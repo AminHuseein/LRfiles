@@ -1,11 +1,10 @@
 [package]
 name = "lrfiles"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "LRfiles — a Windows Explorer-style file manager for Linux with full Arabic support"
 license = "MIT"
 repository = "https://github.com/AminHuseein/LRfiles"
-homepage = "https://github.com/AminHuseein/LRfiles"
 readme = "README.md"
 
 [dependencies]
