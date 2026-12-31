@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gio::prelude::*;
 use gtk::prelude::*;
@@ -118,7 +118,7 @@ impl App {
     pub fn error_message(&self, title: &str, body: &str) {
         let lang = self.lang();
         if let Some(win) = self.parent_win() {
-            dialogs::message(&win, lang, title, body);
+            dialogs::message(&win, lang, self.dark(), self.amoled(), title, body);
         } else {
             eprintln!("{title}: {body}");
         }
@@ -215,10 +215,12 @@ impl App {
         if let Some(ui) = self.ui.borrow().clone() {
             ui.selection.unselect_all();
         }
+        self.typeahead.borrow_mut().buffer.clear();
     }
 
     /// Select entries whose key (path string or trash URI) matches.
     pub fn select_keys(&self, keys: &[String]) -> usize {
+        self.typeahead.borrow_mut().buffer.clear();
         let Some(ui) = self.ui.borrow().clone() else {
             return 0;
         };
@@ -239,6 +241,7 @@ impl App {
 
     /// Select displayed entries by file name. Returns how many were selected.
     pub fn select_names(&self, names: &[&str]) -> usize {
+        self.typeahead.borrow_mut().buffer.clear();
         let Some(ui) = self.ui.borrow().clone() else {
             return 0;
         };
@@ -256,6 +259,7 @@ impl App {
     }
 
     pub fn select_all_entries(&self) {
+        self.typeahead.borrow_mut().buffer.clear();
         if let Some(ui) = self.ui.borrow().clone() {
             ui.selection.select_all();
         }
@@ -267,6 +271,7 @@ impl App {
 
     /// Select every unselected item and deselect every selected one.
     pub fn invert_selection(&self) {
+        self.typeahead.borrow_mut().buffer.clear();
         let Some(ui) = self.ui.borrow().clone() else {
             return;
         };
@@ -278,6 +283,218 @@ impl App {
                 ui.selection.select_item(i, false);
             }
         }
+    }
+
+    /// Give keyboard focus back to the active file view.
+    pub(crate) fn focus_file_view(&self) {
+        let Some(ui) = self.ui.borrow().clone() else {
+            return;
+        };
+        if matches!(self.current_location(), Location::ThisPc) {
+            return;
+        }
+        if ui.file_stack.visible_child_name().as_deref() != Some("files") {
+            return;
+        }
+        match self.current_view_mode() {
+            ViewMode::Details => {
+                let _ = ui.details_view.grab_focus();
+            }
+            ViewMode::Icons => {
+                let _ = ui.icons_view.grab_focus();
+            }
+            ViewMode::List => {
+                let _ = ui.list_view.grab_focus();
+            }
+        }
+    }
+
+    /// Clicking the empty area of a view clears the selection and refocuses it.
+    pub(crate) fn handle_blank_area_click(&self) {
+        self.clear_selection();
+        self.focus_file_view();
+    }
+
+    /// Scroll the active view roughly to the item at `pos` (GTK 4.10 does not
+    /// expose GtkListView/ColumnView scroll_to yet).
+    fn scroll_index_into_view(&self, pos: u32) {
+        let Some(ui) = self.ui.borrow().clone() else {
+            return;
+        };
+        let adjust = |adj: &gtk::Adjustment, y: f64, item_h: f64| {
+            let page = adj.page_size();
+            if page <= 0.0 {
+                return;
+            }
+            let val = adj.value();
+            if y < val {
+                adj.set_value(y.max(adj.lower()));
+            } else if y + item_h > val + page {
+                adj.set_value((y + item_h - page).min(adj.upper() - page).max(adj.lower()));
+            }
+        };
+        match self.current_view_mode() {
+            ViewMode::Details => {
+                adjust(&ui.details_scroll.vadjustment(), pos as f64 * 31.0, 31.0);
+            }
+            ViewMode::List => {
+                adjust(&ui.list_scroll.vadjustment(), pos as f64 * 30.0, 30.0);
+            }
+            ViewMode::Icons => {
+                let width = ui.icons_view.width().max(1) as f64;
+                let cols = (width / 124.0).floor().max(1.0);
+                let row = (pos as f64 / cols).floor();
+                adjust(&ui.icons_scroll.vadjustment(), row * 104.0, 104.0);
+            }
+        }
+    }
+
+    /// Type-ahead: typing letters selects the next item whose displayed name
+    /// starts with the typed prefix. Repeating one letter cycles matches.
+    pub(crate) fn typeahead_select(&self, ch: char) -> bool {
+        if matches!(self.current_location(), Location::ThisPc) {
+            return false;
+        }
+        let Some(ui) = self.ui.borrow().clone() else {
+            return false;
+        };
+        let n = ui.sorted.n_items();
+        if n == 0 {
+            return false;
+        }
+        let now = Instant::now();
+        let (raw_prefix, cycling) = {
+            let mut ta = self.typeahead.borrow_mut();
+            if ta.buffer.is_empty()
+                || now.duration_since(ta.last) > Duration::from_millis(1200)
+            {
+                ta.buffer.clear();
+            }
+            ta.buffer.push(ch);
+            ta.last = now;
+            let raw = ta.buffer.clone();
+            let mut chars = raw.chars();
+            let first = chars.next();
+            let cycling = raw.chars().count() > 1 && chars.all(|c| Some(c) == first);
+            (raw, cycling)
+        };
+        let entries: Vec<Entry> = (0..n)
+            .filter_map(|i| entry_at(&ui.selection, i))
+            .collect();
+        let find = |lower_prefix: &str, start: usize| -> Option<u32> {
+            for step in 0..n as usize {
+                let idx = (start + step) % n as usize;
+                let Some(e) = entries.get(idx) else {
+                    continue;
+                };
+                let shown = self.display_name(e).to_lowercase();
+                let raw = e.name.to_lowercase();
+                if shown.starts_with(lower_prefix) || raw.starts_with(lower_prefix) {
+                    return Some(idx as u32);
+                }
+            }
+            None
+        };
+        let single = ch.to_lowercase().to_string();
+        let (mut needle, start) = if cycling {
+            let start = (0..n as usize)
+                .find(|&i| ui.selection.is_selected(i as u32))
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            (single.clone(), start)
+        } else {
+            (raw_prefix.to_lowercase(), 0)
+        };
+        let mut found = find(&needle, start);
+        // If extending the old prefix matches nothing, treat this key as the
+        // start of a fresh search — so typing "s" right after "k" jumps to an
+        // s-item instead of staying stuck on "ks".
+        if found.is_none() && !cycling && raw_prefix.chars().count() > 1 {
+            needle = single.clone();
+            found = find(&needle, 0);
+            if found.is_some() {
+                self.typeahead.borrow_mut().buffer = ch.to_string();
+            }
+        }
+        let Some(pos) = found else {
+            return false;
+        };
+        ui.selection.select_item(pos, true);
+        self.scroll_index_into_view(pos);
+        self.focus_file_view();
+        true
+    }
+
+    /// Window-level capture key handler for Escape (clear selection) and
+    /// type-ahead. Returns Stop when the key was consumed.
+    pub(crate) fn handle_window_key(
+        &self,
+        key: gtk::gdk::Key,
+        mods: gtk::gdk::ModifierType,
+    ) -> glib::Propagation {
+        use gtk::gdk;
+        if key == gdk::Key::Escape && mods.is_empty() {
+            if self.has_focused_text_input() || self.rename_state.borrow().is_some() {
+                return glib::Propagation::Proceed;
+            }
+            if self
+                .last_popup
+                .borrow()
+                .as_ref()
+                .map(|p| p.is_visible())
+                .unwrap_or(false)
+            {
+                return glib::Propagation::Proceed;
+            }
+            if self.selected_count() > 0 {
+                self.clear_selection();
+                self.focus_file_view();
+                return glib::Propagation::Stop;
+            }
+            return glib::Propagation::Proceed;
+        }
+        if key == gdk::Key::space {
+            return glib::Propagation::Proceed;
+        }
+        let blocked = gdk::ModifierType::CONTROL_MASK
+            | gdk::ModifierType::ALT_MASK
+            | gdk::ModifierType::SUPER_MASK
+            | gdk::ModifierType::META_MASK;
+        if mods.intersects(blocked) {
+            return glib::Propagation::Proceed;
+        }
+        if self.has_focused_text_input() {
+            return glib::Propagation::Proceed;
+        }
+        let Some(ui) = self.ui.borrow().clone() else {
+            return glib::Propagation::Proceed;
+        };
+        if !ui.window.is_active() {
+            return glib::Propagation::Proceed;
+        }
+        if self.quicklook.borrow().is_some() {
+            return glib::Propagation::Proceed;
+        }
+        if self
+            .last_popup
+            .borrow()
+            .as_ref()
+            .map(|p| p.is_visible())
+            .unwrap_or(false)
+        {
+            return glib::Propagation::Proceed;
+        }
+        if matches!(self.current_location(), Location::ThisPc) {
+            return glib::Propagation::Proceed;
+        }
+        let Some(ch) = key.to_unicode() else {
+            return glib::Propagation::Proceed;
+        };
+        if ch.is_control() || ch.is_whitespace() {
+            return glib::Propagation::Proceed;
+        }
+        self.typeahead_select(ch);
+        glib::Propagation::Stop
     }
 
     pub fn displayed_names(&self) -> Vec<String> {
@@ -307,6 +524,7 @@ impl App {
         let Some(ui) = self.ui.borrow().clone() else {
             return;
         };
+        self.reset_inline_rename_ui();
         {
             let mut st = self.state.borrow_mut();
             st.entries = entries.clone();
@@ -317,8 +535,11 @@ impl App {
             .map(glib::BoxedAnyObject::new)
             .collect();
         let old_n = ui.store.n_items();
-        ui.store.splice(0, old_n, &items);
+        // Clear before splicing: GTK may bind the new rows synchronously
+        // inside splice(), and those bindings register in these maps.
         self.item_entries.borrow_mut().clear();
+        self.item_roots.borrow_mut().clear();
+        ui.store.splice(0, old_n, &items);
         ui.selection.unselect_all();
         if let Some(keys) = select_keys {
             let n = ui.sorted.n_items();
@@ -665,6 +886,11 @@ impl App {
         if self.ui.borrow().is_none() {
             return;
         }
+        // A background directory-monitor refresh must not tear down an active
+        // inline rename box; the rename itself refreshes once committed.
+        if !manual && select.is_none() && self.rename_state.borrow().is_some() {
+            return;
+        }
         let (searching, loading, query) = {
             let st = self.state.borrow();
             (
@@ -812,6 +1038,28 @@ impl App {
         }
     }
 
+    /// Where a newly launched window opens ("last", "home", "thispc", ...).
+    pub fn startup_location(&self) -> &'static str {
+        self.state.borrow().cfg.startup_location()
+    }
+
+    /// Update the startup-location preference. Choosing Home / This PC /
+    /// Desktop / Documents / Downloads takes effect immediately (the current
+    /// window navigates there) and the config is saved right away so a new
+    /// window or the next launch uses it without closing the app first.
+    pub fn set_startup_location(self: &Rc<Self>, id: &str) {
+        let normalized = crate::config::normalize_startup_location(id);
+        self.state.borrow_mut().cfg.startup_location = normalized.to_string();
+        if normalized != "last" {
+            let loc = self.state.borrow().cfg.initial_location();
+            self.navigate(loc, true);
+        }
+        if self.launch.save_config {
+            let cfg = self.config_snapshot();
+            let _ = cfg.save(&self.launch.config_path);
+        }
+    }
+
     /// Toggle single-click activation (Windows Folder Options style).
     pub fn set_single_click(self: &Rc<Self>, on: bool) {
         if self.state.borrow().cfg.single_click == on {
@@ -837,6 +1085,7 @@ impl App {
     pub fn rebuild_window(self: &Rc<Self>) {
         self.close_popups();
         self.close_quick_look();
+        self.reset_inline_rename_ui();
         self.teardown_monitor();
         self.stop_search();
         let old = self.window.borrow().clone();
@@ -1165,9 +1414,10 @@ impl App {
         };
         let lang = self.lang();
         let dark = self.dark();
+        let amoled = self.amoled();
         let title = t(lang, if cut { Msg::Moving } else { Msg::Copying }).to_string();
         let parent: gtk::Window = ui.window.clone().upcast();
-        let dialog = Rc::new(dialogs::progress(&parent, lang, dark, &title));
+        let dialog = Rc::new(dialogs::progress(&parent, lang, dark, amoled, &title));
         let cancel = dialog.cancel.clone();
         self.paste_busy.set(true);
         self.update_buttons();
@@ -1406,12 +1656,14 @@ impl App {
         };
         let lang = self.lang();
         let dark = self.dark();
+        let amoled = self.amoled();
         let initial = fsops::unique_new_folder_name(&dir, lang);
         let app = self.clone();
         dialogs::prompt(
             &win,
             lang,
             dark,
+            amoled,
             t(lang, Msg::NewFolder),
             t(lang, Msg::NewName),
             &initial,
@@ -1446,56 +1698,169 @@ impl App {
                 to: out.clone(),
             });
         }
-        self.refresh_current(false, Some(vec![out.clone()]));
+        if self.search_active() {
+            let q = self.state.borrow().search_query.clone();
+            self.run_search(q);
+        } else {
+            self.refresh_current(false, Some(vec![out.clone()]));
+        }
         Ok(out)
     }
 
+    /// Whether an inline rename edit is currently open.
+    pub fn inline_rename_active(&self) -> bool {
+        self.rename_state.borrow().is_some()
+    }
+
+    /// The inline-rename entry widget while editing (self-test helper).
+    pub(crate) fn inline_rename_widget(&self) -> Option<gtk::Entry> {
+        self.rename_state.borrow().as_ref().map(|r| r.entry.clone())
+    }
+
+    fn finish_inline_rename_ui(state: &crate::app::InlineRename) {
+        state.entry.set_visible(false);
+        state.label.set_visible(true);
+    }
+
+    /// Dismiss any active inline rename without renaming the file.
+    pub(crate) fn reset_inline_rename_ui(&self) {
+        let st = self.rename_state.borrow_mut().take();
+        if let Some(st) = st {
+            Self::finish_inline_rename_ui(&st);
+        }
+    }
+
+    /// Begin editing an item's name in place (the Windows Explorer rename
+    /// box inside the row/grid cell instead of a separate dialog window).
+    pub fn start_inline_rename(self: &Rc<Self>, entry: &Entry) -> bool {
+        let Some(path) = entry.path.clone() else {
+            return false;
+        };
+        let key = entry_key(entry);
+        let root = {
+            let roots = self.item_roots.borrow();
+            roots
+                .values()
+                .find(|(k, w)| *k == key && w.is_mapped())
+                .map(|(_, w)| w.clone())
+        };
+        let Some(root) = root else {
+            return false;
+        };
+        let Some(label) = find_descendant_with_class::<gtk::Label>(&root, "file-name")
+            .or_else(|| find_descendant_with_class::<gtk::Label>(&root, "grid-label"))
+        else {
+            return false;
+        };
+        let Some(edit) = find_descendant_with_class::<gtk::Entry>(&root, "inline-rename") else {
+            return false;
+        };
+        self.reset_inline_rename_ui();
+        edit.set_text(&entry.name);
+        let chars = entry.name.chars().count() as i32;
+        let stem_len = if entry.is_dir {
+            chars
+        } else {
+            let (stem, _) = fsops::split_name_ext(&entry.name);
+            stem.chars().count() as i32
+        };
+        let sel = if stem_len > 0 && stem_len < chars {
+            stem_len
+        } else {
+            chars
+        };
+        label.set_visible(false);
+        edit.set_visible(true);
+        if sel > 0 {
+            edit.select_region(0, sel);
+        } else {
+            edit.select_region(0, -1);
+        }
+        edit.set_position(sel.max(0));
+        *self.rename_state.borrow_mut() = Some(crate::app::InlineRename {
+            key: key.clone(),
+            path,
+            original: entry.name.clone(),
+            root: root.clone(),
+            entry: edit.clone(),
+            label,
+        });
+        edit.grab_focus();
+        let edit2 = edit.clone();
+        glib::idle_add_local_once(move || {
+            if gtk::prelude::WidgetExt::is_visible(&edit2) && gtk::prelude::WidgetExt::is_mapped(&edit2) && !edit2.has_focus() {
+                edit2.grab_focus();
+            }
+        });
+        true
+    }
+
+    /// Commit the active inline rename (Enter, or focus leaves the box).
+    pub fn commit_inline_rename(self: &Rc<Self>, edit: &gtk::Entry) {
+        let Some(state) = self.rename_state.borrow().as_ref().cloned() else {
+            return;
+        };
+        if state.entry.as_ptr() != edit.as_ptr() {
+            return;
+        }
+        let new_name = edit.text().to_string();
+        self.rename_state.borrow_mut().take();
+        Self::finish_inline_rename_ui(&state);
+        if new_name.trim() == state.original {
+            self.focus_file_view();
+            return;
+        }
+        let err = self.rename_entry_to(&state.path, &new_name).err();
+        self.focus_file_view();
+        if let Some(msg) = err {
+            self.error_message(&t(self.lang(), Msg::ErrTitle), &msg);
+        }
+    }
+
+    /// Cancel the active inline rename (Escape) and keep the original name.
+    pub fn cancel_inline_rename(self: &Rc<Self>, edit: &gtk::Entry) {
+        let Some(state) = self.rename_state.borrow().as_ref().cloned() else {
+            return;
+        };
+        if state.entry.as_ptr() != edit.as_ptr() {
+            return;
+        }
+        self.rename_state.borrow_mut().take();
+        Self::finish_inline_rename_ui(&state);
+        self.focus_file_view();
+    }
+
     pub fn action_rename(self: &Rc<Self>) {
+        if self.rename_state.borrow().is_some() {
+            return;
+        }
+        if self.has_focused_text_input() {
+            return;
+        }
         let entries = self.selected_entries();
         if entries.len() != 1 {
             return;
         }
         let entry = &entries[0];
-        let Some(path) = entry.path.clone() else {
+        if entry.path.is_none() {
             self.show_error(Msg::ErrUnsupported, None);
             return;
-        };
-        let Some(win) = self.parent_win() else {
-            return;
-        };
-        let lang = self.lang();
-        let dark = self.dark();
-        let app = self.clone();
-        let parent = path
-            .parent()
-            .unwrap_or_else(|| Path::new("/"))
-            .to_path_buf();
-        let orig = path.clone();
-        let orig_check = orig.clone();
-        dialogs::prompt(
-            &win,
-            lang,
-            dark,
-            t(lang, Msg::Rename),
-            t(lang, Msg::NewName),
-            &entry.name,
-            t(lang, Msg::Rename),
-            true,
-            move |name| {
-                let name = name.trim();
-                fsops::validate_name(name).map_err(|e| e.message(lang))?;
-                let dest = parent.join(name);
-                if dest != orig_check && std::fs::symlink_metadata(&dest).is_ok() {
-                    return Err(t(lang, Msg::ErrExists).to_string());
+        }
+        if !self.start_inline_rename(entry) {
+            // The view may not have mapped its rows yet; retry once on idle.
+            let app = self.clone();
+            glib::idle_add_local_once(move || {
+                if app.rename_state.borrow().is_some() {
+                    return;
                 }
-                Ok(())
-            },
-            move |name| {
-                if let Err(msg) = app.rename_entry_to(&orig, &name) {
-                    app.error_message(&t(app.lang(), Msg::ErrTitle), &msg);
+                let entries = app.selected_entries();
+                if let Some(entry) = entries.first() {
+                    if !app.start_inline_rename(entry) {
+                        app.show_error(Msg::ErrGeneric, None);
+                    }
                 }
-            },
-        );
+            });
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1511,30 +1876,30 @@ impl App {
             return;
         };
         let lang = self.lang();
+        let dark = self.dark();
+        let amoled = self.amoled();
         let in_trash = matches!(self.current_location(), Location::Trash);
         let permanent = permanent_request || in_trash;
         let n = entries.len() as u64;
         let app = self.clone();
         if permanent {
-            let question = i18n::confirm_permanent_delete(lang, n);
-            dialogs::confirm(
+            let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+            dialogs::confirm_permanent_delete(
                 &win,
                 lang,
-                t(lang, Msg::ConfirmDeleteTitle),
-                &question,
-                None,
-                t(lang, Msg::Delete),
+                dark,
+                amoled,
+                &names,
+                n,
                 move || app.delete_entries_direct(entries, true),
             );
         } else {
-            let question = i18n::confirm_move_to_trash(lang, n);
-            dialogs::confirm(
+            dialogs::confirm_move_to_trash(
                 &win,
                 lang,
-                t(lang, Msg::ConfirmDeleteTitle),
-                &question,
-                None,
-                t(lang, Msg::Delete),
+                dark,
+                amoled,
+                n,
                 move || app.delete_entries_direct(entries, false),
             );
         }
@@ -1614,16 +1979,12 @@ impl App {
             return;
         };
         let lang = self.lang();
+        let dark = self.dark();
+        let amoled = self.amoled();
         let app = self.clone();
-        dialogs::confirm(
-            &win,
-            lang,
-            t(lang, Msg::EmptyTrashTitle),
-            t(lang, Msg::EmptyTrashQ),
-            None,
-            t(lang, Msg::EmptyTrash),
-            move || app.empty_trash_direct(),
-        );
+        dialogs::confirm_empty_trash(&win, lang, dark, amoled, move || {
+            app.empty_trash_direct()
+        });
     }
 
     pub fn empty_trash_direct(self: &Rc<Self>) {
@@ -1806,7 +2167,7 @@ impl App {
             .default_height(540)
             .title(&entry.name)
             .build();
-        dialogs::style_window(&win, lang, dark);
+        dialogs::style_window(&win, lang, dark, self.amoled());
         win.add_css_class("quicklook-window");
 
         let card = gtk::Box::new(Orientation::Vertical, 10);
@@ -2176,7 +2537,7 @@ impl App {
 
     pub fn action_about(self: &Rc<Self>) {
         if let Some(win) = self.parent_win() {
-            dialogs::about(&win, self.lang());
+            dialogs::about(&win, self.lang(), self.dark(), self.amoled());
         }
     }
 }
@@ -2260,34 +2621,20 @@ fn resolve_paste_queue(
             let Some(parent) = app.parent_win() else {
                 return;
             };
-            let dialog = gtk::AlertDialog::builder()
-                .modal(true)
-                .message(t(lang, Msg::ConflictTitle))
-                .detail(format!(
-                    "{}\n\n{}",
-                    name,
-                    i18n::conflict_message(lang, 1)
-                ))
-                .buttons(vec![
-                    t(lang, Msg::Cancel),
-                    t(lang, Msg::Skip),
-                    t(lang, Msg::KeepBoth),
-                    t(lang, Msg::Replace),
-                ])
-                .cancel_button(0)
-                .default_button(3)
-                .build();
-            let keep = dialog.clone();
             let app2 = app.clone();
             let dest2 = dest.to_path_buf();
             let queue2 = queue.clone();
             let plan2 = plan.clone();
             let src2 = src.clone();
             let name2 = name.clone();
-            dialog.choose(Some(&parent), None::<&gio::Cancellable>, move |res| {
-                let _ = &keep;
-                match res {
-                    Ok(3) => {
+            dialogs::conflict_choice(
+                &parent,
+                lang,
+                app.dark(),
+                app.amoled(),
+                &name,
+                move |choice| match choice {
+                    3 => {
                         plan2.borrow_mut().retain(|p| p.dst != dest2.join(&name2));
                         plan2.borrow_mut().push(PlanItem {
                             src: src2.clone(),
@@ -2298,7 +2645,7 @@ fn resolve_paste_queue(
                         });
                         resolve_paste_queue(&app2, &dest2, cut, &queue2, &plan2);
                     }
-                    Ok(2) => {
+                    2 => {
                         let new_name = unique_plan_name(&dest2, &name2, lang, &plan2.borrow());
                         let new_dst = dest2.join(&new_name);
                         plan2.borrow_mut().push(PlanItem {
@@ -2310,14 +2657,14 @@ fn resolve_paste_queue(
                         });
                         resolve_paste_queue(&app2, &dest2, cut, &queue2, &plan2);
                     }
-                    Ok(1) => {
+                    1 => {
                         resolve_paste_queue(&app2, &dest2, cut, &queue2, &plan2);
                     }
                     _ => {
                         plan2.borrow_mut().clear();
                     }
-                }
-            });
+                },
+            );
             return;
         }
         plan.borrow_mut().push(PlanItem {
@@ -2373,6 +2720,27 @@ impl App {
             let app = self.clone();
             p.item(t(lang, Msg::Descending), None, None, !asc, true, move || {
                 app.set_sort(key, false)
+            });
+        }
+    }
+
+    fn fill_startup_menu(self: &Rc<Self>, p: &Rc<Popup>) {
+        let lang = self.lang();
+        let cur = self.startup_location();
+        p.header(t(lang, Msg::StartupLocation));
+        let choices = [
+            ("last", Msg::LastFolder),
+            ("home", Msg::Home),
+            ("thispc", Msg::ThisPC),
+            ("desktop", Msg::Desktop),
+            ("documents", Msg::Documents),
+            ("downloads", Msg::Downloads),
+        ];
+        for (id, msg) in choices {
+            let app = self.clone();
+            let checked = cur == id;
+            p.item(t(lang, msg), None, None, checked, true, move || {
+                app.set_startup_location(id)
             });
         }
     }
@@ -2635,6 +3003,14 @@ impl App {
         }
         {
             let app = self.clone();
+            p.submenu(
+                t(lang, Msg::StartupLocation),
+                Some("go-home-symbolic"),
+                move |sub| app.fill_startup_menu(sub),
+            );
+        }
+        {
+            let app = self.clone();
             p.submenu(t(lang, Msg::Theme), None, move |sub| {
                 let cur = app.theme_mode();
                 let lang = app.lang();
@@ -2659,12 +3035,21 @@ impl App {
                 );
                 let a3 = app.clone();
                 sub.item(
+                    t(lang, Msg::Amoled),
+                    None,
+                    None,
+                    cur == ThemeMode::Amoled,
+                    true,
+                    move || a3.set_theme_mode(ThemeMode::Amoled),
+                );
+                let a4 = app.clone();
+                sub.item(
                     t(lang, Msg::System),
                     None,
                     None,
                     cur == ThemeMode::System,
                     true,
-                    move || a3.set_theme_mode(ThemeMode::System),
+                    move || a4.set_theme_mode(ThemeMode::System),
                 );
             });
         }
@@ -3070,6 +3455,25 @@ impl App {
         p.show_at(anchor, x, y);
     }
 
+    /// Left-clicking the empty space of a file view clears the selection.
+    pub fn attach_blank_click(self: &Rc<Self>, widget: &gtk::Widget) {
+        let app = self.clone();
+        let area = widget.clone();
+        let click = gtk::GestureClick::new();
+        click.set_button(1);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        click.connect_pressed(move |gesture, _, x, y| {
+            if let Some(picked) = area.pick(x, y, gtk::PickFlags::DEFAULT) {
+                if view_item_under(&picked, &area) {
+                    return;
+                }
+            }
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            app.handle_blank_area_click();
+        });
+        widget.add_controller(click);
+    }
+
     pub fn attach_background_menu(self: &Rc<Self>, widget: &gtk::Widget) {
         let app = self.clone();
         let area = widget.clone();
@@ -3125,7 +3529,7 @@ impl App {
             .default_width(460)
             .title(&title)
             .build();
-        dialogs::style_window(&window, lang, dark);
+        dialogs::style_window(&window, lang, dark, self.amoled());
 
         let card = gtk::Box::new(Orientation::Vertical, 8);
         card.add_css_class("dialog-card");
@@ -3329,6 +3733,53 @@ impl App {
     }
 }
 
+/// Whether a picked widget is part of a file row / grid cell (so a click
+/// there is an item click, not a click on blank view background).
+fn view_item_under(picked: &gtk::Widget, area: &gtk::Widget) -> bool {
+    let mut cur = Some(picked.clone());
+    while let Some(w) = cur {
+        if w.has_css_class("file-item")
+            || w.has_css_class("grid-item")
+            || w.has_css_class("pc-item")
+        {
+            return true;
+        }
+        let css = w.css_name();
+        if css == "row" || css == "cell" || css == "child" {
+            return true;
+        }
+        if &w == area {
+            break;
+        }
+        cur = w.parent();
+    }
+    let _ = area;
+    false
+}
+
+/// First descendant widget of type `T` carrying the given CSS class.
+pub(crate) fn find_descendant_with_class<T: IsA<gtk::Widget>>(
+    root: &gtk::Widget,
+    class: &str,
+) -> Option<T> {
+    fn walk<T: IsA<gtk::Widget>>(w: &gtk::Widget, class: &str) -> Option<T> {
+        if w.has_css_class(class) {
+            if let Ok(t) = w.clone().downcast::<T>() {
+                return Some(t);
+            }
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            if let Some(found) = walk::<T>(&c, class) {
+                return Some(found);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+    walk::<T>(root, class)
+}
+
 fn has_item_ancestor(start: &gtk::Widget, stop: &gtk::Widget) -> bool {
     let mut cur = Some(start.clone());
     while let Some(w) = cur {
@@ -3466,7 +3917,7 @@ impl App {
 
     /// True when a text field has focus (used to keep non-editing shortcuts
     /// from acting on the file list while the user is typing).
-    fn has_focused_text_input(&self) -> bool {
+    pub(crate) fn has_focused_text_input(&self) -> bool {
         self.focused_text_input().is_some()
     }
 }
@@ -3518,6 +3969,50 @@ pub(crate) fn install_window_actions(app: &Rc<App>, window: &gtk::Window) {
         }
     }
     window.add_controller(controller);
+    // Window-level capture handler: Escape clears the file selection and
+    // typing letters jumps to matching files (Windows Explorer style).
+    {
+        let app = app.clone();
+        let key = gtk::EventControllerKey::new();
+        key.set_propagation_phase(gtk::PropagationPhase::Capture);
+        key.connect_key_pressed(move |_, key, _, mods| app.handle_window_key(key, mods));
+        window.add_controller(key);
+    }
+    // Clicking anywhere outside an active inline-rename box moves focus out
+    // of it, letting the focus-leave handler commit the rename (Windows style).
+    {
+        let app = app.clone();
+        let click = gtk::GestureClick::new();
+        click.set_button(1);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        click.connect_pressed(move |_, _, x, y| {
+            let Some(entry) = app.rename_state.borrow().as_ref().map(|r| r.entry.clone()) else {
+                return;
+            };
+            let Some(ui) = app.ui.borrow().clone() else {
+                return;
+            };
+            let Some(picked) = ui.window.pick(x, y, gtk::PickFlags::DEFAULT) else {
+                return;
+            };
+            let win: &gtk::Widget = ui.window.upcast_ref();
+            let entry_ptr = entry.as_ptr() as usize;
+            let win_ptr = win.as_ptr() as usize;
+            let mut cur = Some(picked);
+            while let Some(w) = cur {
+                let w_ptr = w.as_ptr() as usize;
+                if w_ptr == entry_ptr {
+                    return; // clicked inside the edit box (cursor placement)
+                }
+                if w_ptr == win_ptr {
+                    break;
+                }
+                cur = w.parent();
+            }
+            let _ = gtk::prelude::GtkWindowExt::set_focus(&ui.window, None::<&gtk::Widget>);
+        });
+        window.add_controller(click);
+    }
 }
 
 /// Register application-wide actions.

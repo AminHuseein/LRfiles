@@ -1,0 +1,23 @@
+pkgbase = lrfiles-bin
+	pkgdesc = Windows Explorer-style GTK4 file manager with complete Arabic support
+	pkgver = __VERSION__
+	pkgrel = 1
+	url = https://github.com/AminHuseein/LRfiles
+	arch = x86_64
+	license = MIT
+	depends = gtk4
+	depends = glib2
+	depends = glibc
+	depends = hicolor-icon-theme
+	optdepends = udisks2: mount and unmount drives in This PC
+	optdepends = util-linux: lsblk drive detection
+	optdepends = p7zip: compress and extract archives
+	optdepends = unzip: extract archives
+	optdepends = xdg-utils: open files and folders with default applications
+	provides = lrfiles=__VERSION__
+	conflicts = lrfiles
+	conflicts = lrfiles-git
+	source_x86_64 = lrfiles-bin-__VERSION__.tar.gz::https://github.com/AminHuseein/LRfiles/releases/download/v__VERSION__/lrfiles-__VERSION__-linux-amd64.tar.gz
+	sha256sums_x86_64 = __SHA256__
+
+pkgname = lrfiles-bin

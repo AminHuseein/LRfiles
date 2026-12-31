@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gio::prelude::*;
 use glib::prelude::ToVariant;
@@ -19,9 +20,10 @@ use crate::i18n::{self, t, Lang, Msg};
 use crate::model::{self, Entry, Location, SortKey};
 use crate::tabs::TabDragState;
 
+pub const NAME_COL_W: i32 = 340;
 pub const DATE_COL_W: i32 = 178;
 pub const TYPE_COL_W: i32 = 154;
-pub const SIZE_COL_W: i32 = 96;
+pub const SIZE_COL_W: i32 = 108;
 
 /// Command-line overrides and runtime options.
 #[derive(Clone, Debug)]
@@ -144,6 +146,23 @@ pub enum UndoAction {
     Trashed { items: Vec<(PathBuf, PathBuf)> },
 }
 
+/// State of an active inline rename (Windows Explorer–style edit box).
+#[derive(Clone)]
+pub struct InlineRename {
+    pub key: String,
+    pub path: PathBuf,
+    pub original: String,
+    pub root: gtk::Widget,
+    pub entry: gtk::Entry,
+    pub label: gtk::Label,
+}
+
+/// Type-ahead search state (typing letters jumps to a matching item).
+pub struct TypeAheadState {
+    pub buffer: String,
+    pub last: Instant,
+}
+
 pub struct App {
     /// Application actions ("app.copy", "app.paste", ...) attached to the window.
     pub action_group: gio::SimpleActionGroup,
@@ -167,6 +186,13 @@ pub struct App {
     /// Maps item root widget addresses to the entry currently bound to them
     /// (used by context-menu gestures in recycled list items).
     pub item_entries: RefCell<HashMap<usize, Entry>>,
+    /// Maps item root widget addresses to (entry key, root widget), used to
+    /// find the on-screen row when starting an inline rename.
+    pub item_roots: RefCell<HashMap<usize, (String, gtk::Widget)>>,
+    /// Active inline rename, if any.
+    pub rename_state: RefCell<Option<InlineRename>>,
+    /// Type-ahead prefix buffer and last key time.
+    pub typeahead: RefCell<TypeAheadState>,
     pub exit_code: Cell<i32>,
     pub selftest_started: Cell<bool>,
     /// The most recently opened popup menu (so it can be dismissed or replaced).
@@ -197,6 +223,8 @@ pub struct App {
     /// Resolved dark/light appearance currently applied to the window
     /// (in System theme mode this follows the desktop's colour scheme).
     pub dark_now: Cell<bool>,
+    /// True when the resolved theme is the pure-black AMOLED variant.
+    pub amoled_now: Cell<bool>,
     /// Session-bus connection kept alive for the desktop-portal theme watcher.
     pub portal_conn: RefCell<Option<gio::DBusConnection>>,
     /// Optional override of the desktop's colour scheme (used by the self-test
@@ -438,14 +466,29 @@ impl App {
         cfg.theme = cfg.theme_mode().as_str().to_string();
         cfg.view = cfg.view_mode().as_str().to_string();
         cfg.sort_key = cfg.sort().as_str().to_string();
+        cfg.startup_location = cfg.startup_location().to_string();
         cfg.width = cfg.width.clamp(700, 5000);
         cfg.height = cfg.height.clamp(460, 3500);
+        cfg.col_name_width = cfg.col_name_width.clamp(140, 1400);
+        cfg.col_date_width = cfg.col_date_width.clamp(100, 700);
+        cfg.col_type_width = cfg.col_type_width.clamp(90, 700);
+        cfg.col_size_width = cfg.col_size_width.clamp(80, 420);
 
-        let mut loc = Location::from_config(&cfg.last_location);
+        // An explicit path on the command line always wins over the startup
+        // location preference; otherwise use the configured starting place
+        // (last folder, Home, This PC, Desktop, Documents or Downloads).
+        let explicit_path = launch.dir.is_some();
+        let mut loc = if explicit_path {
+            Location::from_config(&cfg.last_location)
+        } else {
+            cfg.initial_location()
+        };
         if let Location::Local(p) = &loc {
             if !p.is_dir() {
                 loc = Location::Local(glib::home_dir());
-                cfg.last_location = loc.to_config();
+                if explicit_path || cfg.startup_location() == "last" {
+                    cfg.last_location = loc.to_config();
+                }
             }
         }
 
@@ -483,6 +526,12 @@ impl App {
             refresh_pending: Cell::new(false),
             paste_busy: Cell::new(false),
             item_entries: RefCell::new(HashMap::new()),
+            item_roots: RefCell::new(HashMap::new()),
+            rename_state: RefCell::new(None),
+            typeahead: RefCell::new(TypeAheadState {
+                buffer: String::new(),
+                last: Instant::now(),
+            }),
             exit_code: Cell::new(0),
             selftest_started: Cell::new(false),
             last_popup: RefCell::new(None),
@@ -498,6 +547,7 @@ impl App {
             tab_anim_id: RefCell::new(None),
             tab_input_synthetic: Cell::new(false),
             dark_now: Cell::new(false),
+            amoled_now: Cell::new(false),
             portal_conn: RefCell::new(None),
             system_dark_override: RefCell::new(None),
             pending_select: RefCell::new(pending_select),
@@ -514,8 +564,23 @@ impl App {
         self.dark_now.get()
     }
 
+    /// Whether the pure-black AMOLED variant is active.
+    pub fn amoled(&self) -> bool {
+        self.amoled_now.get()
+    }
+
     pub fn theme_mode(&self) -> ThemeMode {
         self.state.borrow().cfg.theme_mode()
+    }
+
+    /// Resolve a theme preference into (dark, amoled).
+    fn resolve_theme_mode(&self, mode: ThemeMode) -> (bool, bool) {
+        match mode {
+            ThemeMode::Light => (false, false),
+            ThemeMode::Dark => (true, false),
+            ThemeMode::Amoled => (true, true),
+            ThemeMode::System => (self.system_prefers_dark(), false),
+        }
     }
 
     pub fn is_cut(&self, entry: &Entry) -> bool {
@@ -568,36 +633,39 @@ impl App {
         }
     }
 
-    /// Switch the colour theme preference: Light, Dark, or System (follow the
-    /// desktop's colour scheme and update live when it changes).
+    /// Switch the colour theme preference: Light, Dark, AMOLED, or System
+    /// (follows the desktop's colour scheme and updates live when it changes).
     pub fn set_theme_mode(self: &Rc<Self>, mode: ThemeMode) {
         let prev_mode = self.theme_mode();
-        let prev_resolved = self.dark();
+        let prev_dark = self.dark();
+        let prev_amoled = self.amoled();
         {
             let mut st = self.state.borrow_mut();
             st.cfg.theme = mode.as_str().to_string();
         }
-        let resolved = if mode == ThemeMode::System {
-            self.system_prefers_dark()
-        } else {
-            mode == ThemeMode::Dark
-        };
-        if prev_mode == mode && prev_resolved == resolved {
+        let (dark, amoled) = self.resolve_theme_mode(mode);
+        if prev_mode == mode && prev_dark == dark && prev_amoled == amoled {
             return;
         }
-        self.apply_resolved_dark(resolved);
+        self.apply_resolved_theme(dark, amoled);
     }
 
-    /// Apply a resolved dark/light appearance to the active window and dialogs.
-    pub(crate) fn apply_resolved_dark(self: &Rc<Self>, dark: bool) {
-        if self.dark() != dark {
+    /// Apply a resolved dark/light + AMOLED appearance to the active window.
+    pub(crate) fn apply_resolved_theme(self: &Rc<Self>, dark: bool, amoled: bool) {
+        if self.dark() != dark || self.amoled() != amoled {
             self.close_quick_look();
             self.dark_now.set(dark);
+            self.amoled_now.set(amoled);
             if let Some(ui) = self.ui.borrow().clone() {
                 if dark {
                     ui.window.add_css_class("dark");
                 } else {
                     ui.window.remove_css_class("dark");
+                }
+                if amoled {
+                    ui.window.add_css_class("amoled");
+                } else {
+                    ui.window.remove_css_class("amoled");
                 }
             }
         }
@@ -618,8 +686,8 @@ impl App {
     pub(crate) fn on_system_theme_changed(self: &Rc<Self>) {
         if self.theme_mode() == ThemeMode::System {
             let dark = self.system_prefers_dark();
-            if dark != self.dark() {
-                self.apply_resolved_dark(dark);
+            if dark != self.dark() || self.amoled() {
+                self.apply_resolved_theme(dark, false);
             }
         }
     }
@@ -692,16 +760,16 @@ impl App {
         // desktop's colour scheme (portal / GTK / environment fallback).
         let theme_mode = cfg.theme_mode();
         crate::timing_mark("build_window: window created");
-        let dark = if theme_mode == ThemeMode::System {
-            self.system_prefers_dark()
-        } else {
-            theme_mode == ThemeMode::Dark
-        };
+        let (dark, amoled) = self.resolve_theme_mode(theme_mode);
         crate::timing_mark("build_window: appearance resolved");
         self.dark_now.set(dark);
+        self.amoled_now.set(amoled);
         window.add_css_class("explorer-window");
         if dark {
             window.add_css_class("dark");
+        }
+        if amoled {
+            window.add_css_class("amoled");
         }
         if lang.is_rtl() {
             window.add_css_class("rtl");
@@ -1156,20 +1224,22 @@ impl App {
         let details_header = gtk::Box::new(Orientation::Horizontal, 0);
         details_header.add_css_class("details-header");
         let mut sort_arrows: Vec<(SortKey, gtk::Image)> = Vec::new();
+        let mut header_buttons: Vec<(SortKey, gtk::Button)> = Vec::new();
         let sort_keys = [
-            (SortKey::Name, t(lang, Msg::Name), None, false),
+            (SortKey::Name, t(lang, Msg::Name), cfg.col_name_width, false),
             (
                 SortKey::DateModified,
                 t(lang, Msg::DateModified),
-                Some(DATE_COL_W),
+                cfg.col_date_width,
                 false,
             ),
-            (SortKey::Type, t(lang, Msg::Type), Some(TYPE_COL_W), false),
-            (SortKey::Size, t(lang, Msg::Size), Some(SIZE_COL_W), true),
+            (SortKey::Type, t(lang, Msg::Type), cfg.col_type_width, false),
+            (SortKey::Size, t(lang, Msg::Size), cfg.col_size_width, true),
         ];
         for (key, title, width, right) in sort_keys {
-            let (btn, arrow) = self.make_header_button(key, title, width, right);
+            let (btn, arrow) = self.make_header_button(key, title, Some(width), right);
             details_header.append(&btn);
+            header_buttons.push((key, btn));
             sort_arrows.push((key, arrow));
         }
 
@@ -1181,22 +1251,23 @@ impl App {
 
         let name_factory = self.make_name_factory();
         let name_col = gtk::ColumnViewColumn::new(None, Some(name_factory.clone()));
-        name_col.set_expand(true);
-        name_col.set_resizable(false);
+        name_col.set_expand(false);
+        name_col.set_resizable(true);
+        name_col.set_fixed_width(cfg.col_name_width);
         details_view.append_column(&name_col);
 
         let date_factory = self.make_text_factory(false, |e, l| {
             model::format_datetime(e.modified.unwrap_or(0), l)
         });
         let date_col = gtk::ColumnViewColumn::new(None, Some(date_factory.clone()));
-        date_col.set_fixed_width(DATE_COL_W);
-        date_col.set_resizable(false);
+        date_col.set_fixed_width(cfg.col_date_width);
+        date_col.set_resizable(true);
         details_view.append_column(&date_col);
 
         let type_factory = self.make_text_factory(false, |e, l| model::type_label(e, l));
         let type_col = gtk::ColumnViewColumn::new(None, Some(type_factory.clone()));
-        type_col.set_fixed_width(TYPE_COL_W);
-        type_col.set_resizable(false);
+        type_col.set_fixed_width(cfg.col_type_width);
+        type_col.set_resizable(true);
         details_view.append_column(&type_col);
 
         let size_factory = self.make_text_factory(true, |e, l| {
@@ -1207,9 +1278,21 @@ impl App {
             }
         });
         let size_col = gtk::ColumnViewColumn::new(None, Some(size_factory.clone()));
-        size_col.set_fixed_width(SIZE_COL_W);
-        size_col.set_resizable(false);
+        size_col.set_fixed_width(cfg.col_size_width);
+        size_col.set_resizable(true);
         details_view.append_column(&size_col);
+
+        // Header-edge drag resizing (the native ColumnView header is hidden by
+        // the custom Windows-style header, so resize handles live here).
+        for (key, btn) in &header_buttons {
+            let col = match key {
+                SortKey::Name => &name_col,
+                SortKey::DateModified => &date_col,
+                SortKey::Type => &type_col,
+                SortKey::Size => &size_col,
+            };
+            attach_column_resize(self, btn, col, *key);
+        }
 
         {
             let app = self.clone();
@@ -1339,6 +1422,10 @@ impl App {
         self.attach_background_menu(list_scroll.upcast_ref::<gtk::Widget>());
         self.attach_background_menu(placeholder.upcast_ref::<gtk::Widget>());
         self.attach_background_menu(thispc_scroll.upcast_ref::<gtk::Widget>());
+        // Left-clicking the empty area of a file view clears the selection.
+        self.attach_blank_click(details_view.upcast_ref::<gtk::Widget>());
+        self.attach_blank_click(icons_view.upcast_ref::<gtk::Widget>());
+        self.attach_blank_click(list_view.upcast_ref::<gtk::Widget>());
 
         // ---------------- Status bar ----------------
         let status = gtk::Box::new(Orientation::Horizontal, 8);
@@ -1655,6 +1742,19 @@ impl App {
             let line = gtk::Box::new(Orientation::Horizontal, 10);
             let img = gtk::Image::from_icon_name(icon);
             img.set_pixel_size(16);
+            let icon_class = match icon {
+                "user-home-symbolic" => "sidebar-icon-home",
+                "user-desktop-symbolic" => "sidebar-icon-desktop",
+                "folder-documents-symbolic" => "sidebar-icon-documents",
+                "folder-download-symbolic" => "sidebar-icon-downloads",
+                "folder-pictures-symbolic" => "sidebar-icon-pictures",
+                "folder-music-symbolic" => "sidebar-icon-music",
+                "folder-videos-symbolic" => "sidebar-icon-videos",
+                "computer-symbolic" => "sidebar-icon-pc",
+                "user-trash-symbolic" => "sidebar-icon-trash",
+                _ => "sidebar-icon-default",
+            };
+            img.add_css_class(icon_class);
             let lbl = gtk::Label::new(Some(label));
             lbl.set_xalign(0.0);
             lbl.set_halign(Align::Fill);
@@ -1716,6 +1816,7 @@ impl App {
             line.set_margin_start(14);
             let img = gtk::Image::from_icon_name(drive.icon_name());
             img.set_pixel_size(16);
+            img.add_css_class("sidebar-icon-drive");
             let lbl = gtk::Label::new(Some(&drive.name));
             lbl.add_css_class("sidebar-drive-name");
             lbl.set_xalign(0.0);
@@ -1726,7 +1827,7 @@ impl App {
             line.append(&lbl);
             content.append(&line);
             let mounting = self.mounting_device.borrow().as_deref() == Some(drive.id.as_str());
-            let sub_text = if mounting {
+            let space_text = if mounting {
                 t(lang, Msg::Mounting).to_string()
             } else if drive.is_mounted() {
                 match drive.free {
@@ -1744,20 +1845,39 @@ impl App {
                     model::format_size(drive.size, lang)
                 )
             };
-            let sl = gtk::Label::new(Some(&sub_text));
-            sl.add_css_class("sidebar-space");
-            sl.set_xalign(0.0);
-            sl.set_halign(Align::Fill);
-            sl.set_hexpand(true);
-            sl.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            content.append(&sl);
+            if mounting || !drive.is_mounted() || drive.size == 0 {
+                let sl = gtk::Label::new(Some(&space_text));
+                sl.add_css_class("sidebar-space");
+                sl.set_xalign(0.0);
+                sl.set_halign(Align::Fill);
+                sl.set_hexpand(true);
+                sl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                content.append(&sl);
+            } else {
+                // Mounted drives show a compact usage bar instead of the free-space text.
+                let free = drive.free.unwrap_or(0);
+                let used = drive.size.saturating_sub(free);
+                let bar = gtk::ProgressBar::new();
+                bar.add_css_class("sidebar-drive-usage");
+                bar.set_show_text(false);
+                bar.set_fraction((used as f64 / drive.size as f64).clamp(0.0, 1.0));
+                bar.set_halign(Align::Fill);
+                bar.set_hexpand(true);
+                bar.set_margin_start(14);
+                bar.set_margin_end(4);
+                bar.set_margin_top(3);
+                bar.set_valign(Align::Center);
+                content.append(&bar);
+            }
             row.set_child(Some(&content));
-            let tip = match (&drive.device, &drive.mount_point) {
+            let mut tip = match (&drive.device, &drive.mount_point) {
                 (Some(dev), Some(mp)) => format!("{dev} — {}", mp.to_string_lossy()),
                 (Some(dev), None) => dev.clone(),
                 (None, Some(mp)) => mp.to_string_lossy().to_string(),
                 _ => drive.name.clone(),
             };
+            tip.push('\n');
+            tip.push_str(&space_text);
             row.set_tooltip_text(Some(&tip));
             sidebar.append(&row);
             let loc = if let Some(mp) = &drive.mount_point {
@@ -1797,8 +1917,10 @@ impl App {
             lbl.set_halign(Align::Fill);
             lbl.set_xalign(0.0);
             lbl.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+            let edit = make_inline_rename_entry(&app);
             root.append(&img);
             root.append(&lbl);
+            root.append(&edit);
             attach_item_menu(&app, &root);
             item.set_child(Some(&root));
         });
@@ -1820,18 +1942,47 @@ impl App {
             let Some(lbl) = nth_child::<gtk::Label>(&root, 1) else {
                 return;
             };
+            let Some(edit) = nth_child::<gtk::Entry>(&root, 2) else {
+                return;
+            };
             set_item_icon(&img, &entry);
             let shown = app.display_name(&entry);
             lbl.set_text(&shown);
             lbl.set_tooltip_text(Some(&entry.name));
+            let key = crate::app_actions::entry_key(&entry);
+            let renaming = app
+                .rename_state
+                .borrow()
+                .as_ref()
+                .map(|r| r.key == key)
+                .unwrap_or(false);
+            lbl.set_visible(!renaming);
+            edit.set_visible(renaming);
+            if renaming {
+                edit.set_text(&entry.name);
+            }
             if app.is_cut(&entry) {
                 root.add_css_class("cut");
             } else {
                 root.remove_css_class("cut");
             }
-            app.item_entries
+            let ptr = root.as_ptr() as usize;
+            app.item_entries.borrow_mut().insert(ptr, entry);
+            app.item_roots
                 .borrow_mut()
-                .insert(root.as_ptr() as usize, entry);
+                .insert(ptr, (key, root.clone().upcast::<gtk::Widget>()));
+        });
+        let app = self.clone();
+        factory.connect_unbind(move |_, obj| {
+            let Some(item) = obj.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            let Some(root) = item.child().and_downcast::<gtk::Box>() else {
+                return;
+            };
+            let ptr = root.as_ptr() as usize;
+            app.item_entries.borrow_mut().remove(&ptr);
+            app.item_roots.borrow_mut().remove(&ptr);
         });
         factory
     }
@@ -1912,8 +2063,10 @@ impl App {
             lbl.set_lines(2);
             lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
             lbl.set_max_width_chars(14);
+            let edit = make_inline_rename_entry(&app);
             root.append(&img);
             root.append(&lbl);
+            root.append(&edit);
             attach_item_menu(&app, &root);
             item.set_child(Some(&root));
         });
@@ -1935,18 +2088,47 @@ impl App {
             let Some(lbl) = nth_child::<gtk::Label>(&root, 1) else {
                 return;
             };
+            let Some(edit) = nth_child::<gtk::Entry>(&root, 2) else {
+                return;
+            };
             img.set_from_gicon(&entry.icon);
             let shown = app.display_name(&entry);
             lbl.set_text(&shown);
+            let key = crate::app_actions::entry_key(&entry);
+            let renaming = app
+                .rename_state
+                .borrow()
+                .as_ref()
+                .map(|r| r.key == key)
+                .unwrap_or(false);
+            lbl.set_visible(!renaming);
+            edit.set_visible(renaming);
+            if renaming {
+                edit.set_text(&entry.name);
+            }
             root.set_tooltip_text(Some(&entry.name));
             if app.is_cut(&entry) {
                 root.add_css_class("cut");
             } else {
                 root.remove_css_class("cut");
             }
-            app.item_entries
+            let ptr = root.as_ptr() as usize;
+            app.item_entries.borrow_mut().insert(ptr, entry);
+            app.item_roots
                 .borrow_mut()
-                .insert(root.as_ptr() as usize, entry);
+                .insert(ptr, (key, root.clone().upcast::<gtk::Widget>()));
+        });
+        let app = self.clone();
+        factory.connect_unbind(move |_, obj| {
+            let Some(item) = obj.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            let Some(root) = item.child().and_downcast::<gtk::Box>() else {
+                return;
+            };
+            let ptr = root.as_ptr() as usize;
+            app.item_entries.borrow_mut().remove(&ptr);
+            app.item_roots.borrow_mut().remove(&ptr);
         });
         factory
     }
@@ -1976,9 +2158,11 @@ impl App {
             path_lbl.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
             path_lbl.set_max_width_chars(42);
             path_lbl.set_visible(false);
+            let edit = make_inline_rename_entry(&app);
             root.append(&img);
             root.append(&lbl);
             root.append(&path_lbl);
+            root.append(&edit);
             attach_item_menu(&app, &root);
             item.set_child(Some(&root));
         });
@@ -2003,9 +2187,24 @@ impl App {
             let Some(path_lbl) = nth_child::<gtk::Label>(&root, 2) else {
                 return;
             };
+            let Some(edit) = nth_child::<gtk::Entry>(&root, 3) else {
+                return;
+            };
             set_item_icon(&img, &entry);
             let shown = app.display_name(&entry);
             lbl.set_text(&shown);
+            let key = crate::app_actions::entry_key(&entry);
+            let renaming = app
+                .rename_state
+                .borrow()
+                .as_ref()
+                .map(|r| r.key == key)
+                .unwrap_or(false);
+            lbl.set_visible(!renaming);
+            edit.set_visible(renaming);
+            if renaming {
+                edit.set_text(&entry.name);
+            }
             root.set_tooltip_text(Some(&entry.name));
             let searching = !app.state.borrow().search_query.is_empty();
             if searching {
@@ -2017,7 +2216,7 @@ impl App {
                     .or_else(|| entry.orig_path.clone().map(|p| p.to_string_lossy().to_string()))
                     .unwrap_or_default();
                 path_lbl.set_text(&parent);
-                path_lbl.set_visible(!parent.is_empty());
+                path_lbl.set_visible(!renaming && !parent.is_empty());
             } else {
                 path_lbl.set_visible(false);
             }
@@ -2026,9 +2225,23 @@ impl App {
             } else {
                 root.remove_css_class("cut");
             }
-            app.item_entries
+            let ptr = root.as_ptr() as usize;
+            app.item_entries.borrow_mut().insert(ptr, entry);
+            app.item_roots
                 .borrow_mut()
-                .insert(root.as_ptr() as usize, entry);
+                .insert(ptr, (key, root.clone().upcast::<gtk::Widget>()));
+        });
+        let app = self.clone();
+        factory.connect_unbind(move |_, obj| {
+            let Some(item) = obj.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            let Some(root) = item.child().and_downcast::<gtk::Box>() else {
+                return;
+            };
+            let ptr = root.as_ptr() as usize;
+            app.item_entries.borrow_mut().remove(&ptr);
+            app.item_roots.borrow_mut().remove(&ptr);
         });
         factory
     }
@@ -2246,7 +2459,7 @@ impl App {
         } else if st.search_loading {
             t(lang, Msg::Searching).to_string()
         } else if sel > 0 {
-            i18n::selected(lang, sel as u64)
+            i18n::selected_of(lang, sel as u64, total)
         } else if !st.search_query.is_empty() {
             format!(
                 "{} — {}",
@@ -2477,6 +2690,171 @@ pub fn selection_stats(selection: &gtk::MultiSelection) -> (usize, bool) {
         }
     }
     (count, all_local)
+}
+
+/// Create the hidden inline-rename entry embedded in every file item row.
+fn make_inline_rename_entry(app: &Rc<App>) -> gtk::Entry {
+    let edit = gtk::Entry::new();
+    edit.add_css_class("inline-rename");
+    edit.set_visible(false);
+    edit.set_hexpand(true);
+    edit.set_halign(Align::Fill);
+    edit.set_valign(Align::Center);
+    edit.set_width_chars(4);
+    edit.set_max_width_chars(16);
+    {
+        let app = app.clone();
+        edit.connect_activate(move |e| app.commit_inline_rename(e));
+    }
+    {
+        let app = app.clone();
+        let ed = edit.clone();
+        let key = gtk::EventControllerKey::new();
+        key.set_propagation_phase(gtk::PropagationPhase::Capture);
+        key.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                app.cancel_inline_rename(&ed);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        edit.add_controller(key);
+    }
+    {
+        let app = app.clone();
+        let ed = edit.clone();
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_leave(move |_| {
+            let app = app.clone();
+            let ed = ed.clone();
+            glib::idle_add_local_once(move || {
+                if !gtk::prelude::WidgetExt::is_visible(&ed)
+                    || !gtk::prelude::WidgetExt::is_mapped(&ed)
+                    || ed.has_focus()
+                {
+                    return;
+                }
+                // Commit when focus moved elsewhere while this window is
+                // still active (clicking another item, tool button or blank
+                // space), but not when the whole window was deactivated
+                // (Alt+Tab, window manager focus change).
+                let active = app
+                    .window
+                    .borrow()
+                    .as_ref()
+                    .map(|w| w.is_active())
+                    .unwrap_or(false);
+                if active {
+                    app.commit_inline_rename(&ed);
+                }
+            });
+        });
+        edit.add_controller(focus);
+    }
+    edit
+}
+
+/// Drag the trailing edge of a details-view header button to resize its column.
+fn attach_column_resize(
+    app: &Rc<App>,
+    btn: &gtk::Button,
+    col: &gtk::ColumnViewColumn,
+    key: SortKey,
+) {
+    let btn = btn.clone();
+    let col = col.clone();
+    let active = Rc::new(Cell::new(false));
+    let start_width = Rc::new(Cell::new(0i32));
+    let drag = gtk::GestureDrag::new();
+    drag.set_button(1);
+
+    {
+        let app = app.clone();
+        let btn = btn.clone();
+        let col = col.clone();
+        let active = active.clone();
+        let start_width = start_width.clone();
+        drag.connect_drag_begin(move |gesture, x, _y| {
+            let width = btn.width().max(col.fixed_width());
+            let rtl = app.lang().is_rtl();
+            let near_edge = width > 0
+                && if rtl {
+                    x <= 7.0
+                } else {
+                    x >= width as f64 - 7.0
+                };
+            if near_edge {
+                active.set(true);
+                start_width.set(col.fixed_width().max(btn.width()));
+                let _ = gesture.set_state(gtk::EventSequenceState::Claimed);
+            } else {
+                active.set(false);
+                let _ = gesture.set_state(gtk::EventSequenceState::Denied);
+            }
+        });
+    }
+    {
+        let app = app.clone();
+        let btn = btn.clone();
+        let col = col.clone();
+        let active = active.clone();
+        let start_width = start_width.clone();
+        drag.connect_drag_update(move |_gesture, dx, _dy| {
+            if !active.get() {
+                return;
+            }
+            let delta = if app.lang().is_rtl() { -dx } else { dx };
+            let (min_w, max_w) = match key {
+                SortKey::Name => (140, 1400),
+                SortKey::DateModified => (100, 700),
+                SortKey::Type => (90, 700),
+                SortKey::Size => (80, 420),
+            };
+            let new_w = ((start_width.get() as f64) + delta)
+                .round()
+                .clamp(min_w as f64, max_w as f64) as i32;
+            col.set_fixed_width(new_w);
+            btn.set_size_request(new_w, -1);
+            let mut st = app.state.borrow_mut();
+            match key {
+                SortKey::Name => st.cfg.col_name_width = new_w,
+                SortKey::DateModified => st.cfg.col_date_width = new_w,
+                SortKey::Type => st.cfg.col_type_width = new_w,
+                SortKey::Size => st.cfg.col_size_width = new_w,
+            }
+        });
+    }
+    {
+        let active = active.clone();
+        drag.connect_drag_end(move |_gesture, _dx, _dy| {
+            active.set(false);
+        });
+    }
+
+    // Resize cursor near the trailing edge of the header.
+    {
+        let app = app.clone();
+        let btn_motion = btn.clone();
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion(move |_, x, _y| {
+            let rtl = app.lang().is_rtl();
+            let width = btn_motion.width();
+            let near = width > 0
+                && if rtl {
+                    x <= 7.0
+                } else {
+                    x >= width as f64 - 7.0
+                };
+            btn_motion.set_cursor_from_name(if near { Some("col-resize") } else { None });
+        });
+        let btn_leave = btn.clone();
+        motion.connect_leave(move |_| {
+            btn_leave.set_cursor_from_name(None);
+        });
+        btn.add_controller(motion);
+    }
+
+    btn.add_controller(drag);
 }
 
 fn make_crumb_button(icon: Option<&str>, title: &str, tooltip: Option<&str>) -> gtk::Button {

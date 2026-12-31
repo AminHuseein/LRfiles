@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::Lang;
-use crate::model::{SortKey, ViewMode};
+use crate::model::{Location, SortKey, ViewMode};
 
 pub const CONFIG_DIR: &str = "lrfiles";
 pub const CONFIG_FILE: &str = "config.json";
@@ -15,6 +15,7 @@ pub const CONFIG_FILE: &str = "config.json";
 pub enum ThemeMode {
     Light,
     Dark,
+    Amoled,
     System,
 }
 
@@ -22,6 +23,7 @@ impl ThemeMode {
     pub fn from_str(s: &str) -> ThemeMode {
         match s.trim().to_ascii_lowercase().as_str() {
             "dark" => ThemeMode::Dark,
+            "amoled" => ThemeMode::Amoled,
             "light" => ThemeMode::Light,
             "system" | "auto" => ThemeMode::System,
             _ => ThemeMode::System,
@@ -32,6 +34,7 @@ impl ThemeMode {
         match self {
             ThemeMode::Light => "light",
             ThemeMode::Dark => "dark",
+            ThemeMode::Amoled => "amoled",
             ThemeMode::System => "system",
         }
     }
@@ -41,7 +44,7 @@ impl ThemeMode {
 #[serde(default)]
 pub struct Config {
     pub lang: Lang,
-    /// "light", "dark" or "system" (follow the desktop's dark/light scheme).
+    /// "light", "dark", "amoled" or "system" (follow the desktop's dark/light scheme).
     pub theme: String,
     /// Legacy boolean from older config files; migrated into `theme` on load.
     #[serde(rename = "dark", skip_serializing, default)]
@@ -58,9 +61,17 @@ pub struct Config {
     pub sort_asc: bool,
     /// "trash" or an absolute local path.
     pub last_location: String,
+    /// Where a newly launched window opens: "last", "home", "thispc",
+    /// "desktop", "documents" or "downloads".
+    pub startup_location: String,
     pub width: i32,
     pub height: i32,
     pub maximized: bool,
+    /// Details-view column widths (resizable by dragging header edges).
+    pub col_name_width: i32,
+    pub col_date_width: i32,
+    pub col_type_width: i32,
+    pub col_size_width: i32,
 }
 
 impl Default for Config {
@@ -77,10 +88,27 @@ impl Default for Config {
             sort_key: "name".to_string(),
             sort_asc: true,
             last_location: glib::home_dir().to_string_lossy().to_string(),
+            startup_location: "last".to_string(),
             width: 1180,
             height: 760,
             maximized: false,
+            col_name_width: 340,
+            col_date_width: 178,
+            col_type_width: 154,
+            col_size_width: 108,
         }
+    }
+}
+
+/// Normalise the "Startup location" preference to a known identifier.
+pub fn normalize_startup_location(s: &str) -> &'static str {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "home" => "home",
+        "thispc" | "this pc" | "computer" => "thispc",
+        "desktop" => "desktop",
+        "documents" => "documents",
+        "downloads" => "downloads",
+        _ => "last",
     }
 }
 
@@ -97,8 +125,36 @@ impl Config {
         ThemeMode::from_str(&self.theme)
     }
 
+    /// Canonical startup location identifier ("last", "home", ...).
+    pub fn startup_location(&self) -> &'static str {
+        normalize_startup_location(&self.startup_location)
+    }
+
+    /// Location a freshly launched window should open at, respecting the
+    /// startup-location preference. Explicit command-line paths bypass this.
+    pub fn initial_location(&self) -> Location {
+        let home = || Location::Local(glib::home_dir());
+        match self.startup_location() {
+            "home" => home(),
+            "thispc" => Location::ThisPc,
+            "desktop" => Location::Local(
+                crate::model::special_dir_path(glib::UserDirectory::Desktop)
+                    .unwrap_or_else(glib::home_dir),
+            ),
+            "documents" => Location::Local(
+                crate::model::special_dir_path(glib::UserDirectory::Documents)
+                    .unwrap_or_else(glib::home_dir),
+            ),
+            "downloads" => Location::Local(
+                crate::model::special_dir_path(glib::UserDirectory::Downloads)
+                    .unwrap_or_else(glib::home_dir),
+            ),
+            _ => Location::from_config(&self.last_location),
+        }
+    }
+
     /// Migrate older `"dark": true/false` configs into `theme` and normalise
-    /// `theme` to one of `light`, `dark`, `system`.
+    /// `theme` to one of `light`, `dark`, `amoled`, `system`.
     pub fn normalize_legacy(&mut self) {
         if let Some(d) = self.legacy_dark.take() {
             self.theme = if d { "dark" } else { "light" }.to_string();
@@ -178,9 +234,14 @@ mod tests {
         cfg.sort_key = "size".to_string();
         cfg.sort_asc = false;
         cfg.last_location = "/tmp".to_string();
+        cfg.startup_location = "thispc".to_string();
         cfg.width = 900;
         cfg.height = 600;
         cfg.maximized = true;
+        cfg.col_name_width = 420;
+        cfg.col_date_width = 190;
+        cfg.col_type_width = 160;
+        cfg.col_size_width = 120;
         cfg.save(&path).unwrap();
 
         let (loaded, existed) = Config::load(&path);
@@ -195,8 +256,14 @@ mod tests {
         assert_eq!(loaded.sort(), SortKey::Size);
         assert!(!loaded.sort_asc);
         assert_eq!(loaded.last_location, "/tmp");
+        assert_eq!(loaded.startup_location(), "thispc");
+        assert!(matches!(loaded.initial_location(), Location::ThisPc));
         assert_eq!(loaded.width, 900);
         assert!(loaded.maximized);
+        assert_eq!(loaded.col_name_width, 420);
+        assert_eq!(loaded.col_date_width, 190);
+        assert_eq!(loaded.col_type_width, 160);
+        assert_eq!(loaded.col_size_width, 120);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -241,6 +308,8 @@ mod tests {
     fn theme_modes_roundtrip_and_legacy_migration() {
         assert_eq!(ThemeMode::from_str("light"), ThemeMode::Light);
         assert_eq!(ThemeMode::from_str("dark"), ThemeMode::Dark);
+        assert_eq!(ThemeMode::from_str("amoled"), ThemeMode::Amoled);
+        assert_eq!(ThemeMode::from_str("AMOLED"), ThemeMode::Amoled);
         assert_eq!(ThemeMode::from_str("system"), ThemeMode::System);
         assert_eq!(ThemeMode::from_str("auto"), ThemeMode::System);
         assert_eq!(ThemeMode::from_str("nonsense"), ThemeMode::System);
@@ -249,6 +318,7 @@ mod tests {
         for (text, want) in [
             ("light", ThemeMode::Light),
             ("dark", ThemeMode::Dark),
+            ("amoled", ThemeMode::Amoled),
             ("system", ThemeMode::System),
         ] {
             let path = dir.join(format!("{text}.json"));
@@ -262,5 +332,27 @@ mod tests {
         let (cfg, _) = Config::load(&legacy);
         assert_eq!(cfg.theme_mode(), ThemeMode::Light);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn startup_locations_parse_and_resolve() {
+        assert_eq!(normalize_startup_location("last"), "last");
+        assert_eq!(normalize_startup_location("Home"), "home");
+        assert_eq!(normalize_startup_location("this pc"), "thispc");
+        assert_eq!(normalize_startup_location("downloads"), "downloads");
+        assert_eq!(normalize_startup_location("something else"), "last");
+
+        let mut cfg = Config::default();
+        assert_eq!(cfg.startup_location(), "last");
+        cfg.last_location = "/tmp".to_string();
+        assert!(matches!(cfg.initial_location(), Location::Local(p) if p == Path::new("/tmp")));
+        cfg.startup_location = "home".to_string();
+        assert!(matches!(cfg.initial_location(), Location::Local(p) if p == glib::home_dir()));
+        cfg.startup_location = "thispc".to_string();
+        assert!(matches!(cfg.initial_location(), Location::ThisPc));
+        for key in ["desktop", "documents", "downloads"] {
+            cfg.startup_location = key.to_string();
+            assert!(matches!(cfg.initial_location(), Location::Local(_)));
+        }
     }
 }

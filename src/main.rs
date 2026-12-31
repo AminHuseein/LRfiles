@@ -40,7 +40,7 @@ OPTIONS:
     --select <PATH>                Open the containing folder and select PATH
     --show-properties              Open Properties for the selected item
     --lang <en|ar>                 Interface language (English or Arabic)
-    --theme <light|dark|system>    Colour theme (system follows the desktop)
+    --theme <light|dark|amoled|system>  Colour theme (system follows the desktop)
     --config <PATH>                Use a specific configuration file
     --selftest                     Run the built-in automated self-test and exit
     --shots <DIR>                  Where the self-test writes screenshots (implies --selftest)
@@ -159,9 +159,10 @@ fn parse_args() -> Launch {
             "--theme" => match args.next().as_deref() {
                 Some("light") => launch.theme = Some(ThemeMode::Light),
                 Some("dark") => launch.theme = Some(ThemeMode::Dark),
+                Some("amoled") | Some("AMOLED") => launch.theme = Some(ThemeMode::Amoled),
                 Some("system") | Some("auto") => launch.theme = Some(ThemeMode::System),
                 _ => {
-                    eprintln!("error: --theme expects 'light', 'dark' or 'system'");
+                    eprintln!("error: --theme expects 'light', 'dark', 'amoled' or 'system'");
                     std::process::exit(2);
                 }
             },

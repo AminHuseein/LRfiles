@@ -1,0 +1,64 @@
+# Maintainer: AminHuseein <26635475+AminHuseein@users.noreply.github.com>
+# Prebuilt-binary AUR package for LRfiles. The PKGBUILD is generated from
+# packaging/aur/lrfiles-bin/PKGBUILD.in by packaging/build-aur.sh once a GitHub
+# release with the matching tarball asset exists.
+
+pkgname=lrfiles-bin
+_pkgname=lrfiles
+pkgver=__VERSION__
+pkgrel=1
+pkgdesc="Windows Explorer-style GTK4 file manager with complete Arabic support"
+arch=('x86_64')
+url="https://github.com/AminHuseein/LRfiles"
+license=('MIT')
+depends=('gtk4' 'glib2' 'glibc' 'hicolor-icon-theme')
+optdepends=(
+  'udisks2: mount and unmount drives in This PC'
+  'util-linux: lsblk drive detection'
+  'p7zip: compress and extract archives'
+  'unzip: extract archives'
+  'xdg-utils: open files and folders with default applications'
+)
+provides=("lrfiles=${pkgver}")
+conflicts=('lrfiles' 'lrfiles-git')
+source_x86_64=("${pkgname}-${pkgver}.tar.gz::https://github.com/AminHuseein/LRfiles/releases/download/v${pkgver}/lrfiles-${pkgver}-linux-amd64.tar.gz")
+sha256sums_x86_64=('__SHA256__')
+
+package() {
+  local root="lrfiles-${pkgver}"
+
+  install -Dm0755 "${srcdir}/${root}/usr/bin/lrfiles" "${pkgdir}/usr/bin/lrfiles"
+  install -Dm0644 "${srcdir}/${root}/usr/share/applications/org.lrfiles.LRfiles.desktop" \
+    "${pkgdir}/usr/share/applications/org.lrfiles.LRfiles.desktop"
+  install -Dm0644 "${srcdir}/${root}/usr/share/icons/hicolor/scalable/apps/org.lrfiles.LRfiles.svg" \
+    "${pkgdir}/usr/share/icons/hicolor/scalable/apps/org.lrfiles.LRfiles.svg"
+  for size in 128 256; do
+    if [[ -f "${srcdir}/${root}/usr/share/icons/hicolor/${size}x${size}/apps/org.lrfiles.LRfiles.png" ]]; then
+      install -Dm0644 "${srcdir}/${root}/usr/share/icons/hicolor/${size}x${size}/apps/org.lrfiles.LRfiles.png" \
+        "${pkgdir}/usr/share/icons/hicolor/${size}x${size}/apps/org.lrfiles.LRfiles.png"
+    fi
+  done
+  install -Dm0644 "${srcdir}/${root}/usr/share/licenses/lrfiles/LICENSE" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm0644 "${srcdir}/${root}/usr/share/metainfo/org.lrfiles.LRfiles.metainfo.xml" \
+    "${pkgdir}/usr/share/metainfo/org.lrfiles.LRfiles.metainfo.xml"
+
+  # org.freedesktop.FileManager1 service ("Show in folder" in Chromium/Brave).
+  install -d "${pkgdir}/usr/share/dbus-1/services"
+  cat > "${pkgdir}/usr/share/dbus-1/services/org.freedesktop.FileManager1.service" <<'EOF'
+[D-BUS Service]
+Name=org.freedesktop.FileManager1
+Exec=/usr/bin/lrfiles --file-manager1
+EOF
+
+  # On KDE, plasma-dolphin.service otherwise owns FileManager1 permanently.
+  # Our handler opens LRfiles when it is the default folder handler and
+  # delegates to the configured default file manager otherwise.
+  install -d "${pkgdir}/usr/lib/systemd/user/plasma-dolphin.service.d"
+  cat > "${pkgdir}/usr/lib/systemd/user/plasma-dolphin.service.d/lrfiles.conf" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/bin/lrfiles --file-manager1
+KillMode=process
+EOF
+}

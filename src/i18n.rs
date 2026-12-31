@@ -171,8 +171,11 @@ messages! {
     Theme              => ("Theme", "المظهر"),
     Light              => ("Light", "فاتح"),
     Dark               => ("Dark", "داكن"),
+    Amoled             => ("AMOLED", "AMOLED (أسود)"),
     System             => ("System", "النظام"),
     More               => ("More", "المزيد"),
+    StartupLocation    => ("Startup location", "موقع البدء"),
+    LastFolder         => ("Last opened folder", "آخر مجلد تم فتحه"),
     SelectNone         => ("Select none", "إلغاء تحديد الكل"),
     InvertSelection    => ("Invert selection", "عكس التحديد"),
     FileExtensions     => ("Show file name extensions", "إظهار امتدادات أسماء الملفات"),
@@ -250,6 +253,20 @@ messages! {
     OperationCanceled  => ("Operation canceled.", "تم إلغاء العملية."),
 
     ConfirmDeleteTitle => ("Delete items?", "حذف العناصر؟"),
+    ConfirmPermanentDeleteTitle => ("Delete permanently?", "حذف نهائيًا؟"),
+    MoveToRecycleBin   => ("Move to Recycle Bin", "نقل إلى سلة المحذوفات"),
+    RestoreLaterHint   => (
+        "You can restore them later from the Recycle Bin.",
+        "يمكنك استعادتها لاحقًا من سلة المحذوفات."
+    ),
+    CannotUndo         => (
+        "This action cannot be undone.",
+        "لا يمكن التراجع عن هذا الإجراء."
+    ),
+    CannotUndoWarning  => (
+        "This action cannot be undone. These items will not go to the Recycle Bin.",
+        "لا يمكن التراجع عن هذا الإجراء. لن تُنقل هذه العناصر إلى سلة المحذوفات."
+    ),
     EmptyTrashTitle    => ("Empty Recycle Bin", "إفراغ سلة المحذوفات"),
     EmptyTrashQ        => (
         "Permanently delete all items in the Recycle Bin?",
@@ -330,6 +347,24 @@ pub fn selected(lang: Lang, n: u64) -> String {
     }
 }
 
+/// "2 of 12 items selected" — selection count out of the current folder.
+pub fn selected_of(lang: Lang, selected_count: u64, total: u64) -> String {
+    match lang {
+        Lang::En => {
+            if total == 1 {
+                format!("{selected_count} of 1 item selected")
+            } else {
+                format!("{selected_count} of {total} items selected")
+            }
+        }
+        Lang::Ar => match total {
+            0 | 1 | 2 => format!("تم تحديد {} من {}", selected_count, items(lang, total)),
+            3..=10 => format!("تم تحديد {} من {total} عناصر", selected_count),
+            _ => format!("تم تحديد {} من {total} عنصرًا", selected_count),
+        },
+    }
+}
+
 pub fn confirm_move_to_trash(lang: Lang, n: u64) -> String {
     match lang {
         Lang::En => format!("Move {} to the Recycle Bin?", items(lang, n)),
@@ -339,14 +374,8 @@ pub fn confirm_move_to_trash(lang: Lang, n: u64) -> String {
 
 pub fn confirm_permanent_delete(lang: Lang, n: u64) -> String {
     match lang {
-        Lang::En => format!(
-            "Permanently delete {}? This action cannot be undone.",
-            items(lang, n)
-        ),
-        Lang::Ar => format!(
-            "هل تريد حذف {} نهائيًا؟ لا يمكن التراجع عن هذا الإجراء.",
-            items(lang, n)
-        ),
+        Lang::En => format!("Permanently delete {}?", items(lang, n)),
+        Lang::Ar => format!("هل تريد حذف {} نهائيًا؟", items(lang, n)),
     }
 }
 
@@ -525,6 +554,8 @@ mod tests {
         assert_eq!(items(Lang::En, 5), "5 items");
         assert_eq!(selected(Lang::En, 1), "1 item selected");
         assert_eq!(selected(Lang::En, 4), "4 items selected");
+        assert_eq!(selected_of(Lang::En, 2, 9), "2 of 9 items selected");
+        assert_eq!(selected_of(Lang::En, 1, 1), "1 of 1 item selected");
     }
 
     #[test]
@@ -534,6 +565,8 @@ mod tests {
         assert_eq!(items(Lang::Ar, 5), "5 عناصر");
         assert_eq!(items(Lang::Ar, 11), "11 عنصرًا");
         assert_eq!(selected(Lang::Ar, 0), "لم يتم تحديد أي عنصر");
+        assert_eq!(selected_of(Lang::Ar, 2, 9), "تم تحديد 2 من 9 عناصر");
+        assert_eq!(selected_of(Lang::Ar, 1, 12), "تم تحديد 1 من 12 عنصرًا");
     }
 
     #[test]

@@ -42,10 +42,12 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/lrfiles-$VERSION/usr/bin" \
          "$STAGE/lrfiles-$VERSION/usr/share/applications" \
          "$STAGE/lrfiles-$VERSION/usr/share/icons/hicolor/scalable/apps" \
-         "$STAGE/lrfiles-$VERSION/usr/share/licenses/lrfiles"
+         "$STAGE/lrfiles-$VERSION/usr/share/licenses/lrfiles" \
+         "$STAGE/lrfiles-$VERSION/usr/share/metainfo"
 install -m 0755 target/release/lrfiles "$STAGE/lrfiles-$VERSION/usr/bin/lrfiles"
 install -m 0644 assets/org.lrfiles.LRfiles.desktop "$STAGE/lrfiles-$VERSION/usr/share/applications/"
 install -m 0644 assets/org.lrfiles.LRfiles.svg "$STAGE/lrfiles-$VERSION/usr/share/icons/hicolor/scalable/apps/"
+install -m 0644 assets/org.lrfiles.LRfiles.metainfo.xml "$STAGE/lrfiles-$VERSION/usr/share/metainfo/"
 install -m 0644 LICENSE "$STAGE/lrfiles-$VERSION/usr/share/licenses/lrfiles/LICENSE"
 install -m 0644 README.md "$STAGE/lrfiles-$VERSION/README.md"
 if command -v rsvg-convert >/dev/null 2>&1; then
@@ -119,6 +121,12 @@ awk -v version="$VERSION" -v arch="$ARCH" -v sha="$TARBALL_SHA" -v payload_file=
 chmod 0755 "$INSTALLER"
 rm -f "$PAYLOAD_B64"
 echo "    $INSTALLER"
+
+# --- Arch / CachyOS AUR packaging (lrfiles-bin) ---
+if [[ "$ARCH" == "amd64" ]]; then
+    echo "==> Generating AUR package files (lrfiles-bin)…"
+    packaging/build-aur.sh "$STABLE_TARBALL" "$VERSION" "$DIST/aur/lrfiles-bin"
+fi
 
 echo
 echo "Build artifacts written to $DIST:"

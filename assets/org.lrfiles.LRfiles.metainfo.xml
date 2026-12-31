@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.lrfiles.LRfiles</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>LRfiles</name>
+  <name xml:lang="ar">ملفات LR</name>
+  <summary>A Windows Explorer–style file manager with complete Arabic support</summary>
+  <summary xml:lang="ar">مدير ملفات بأسلوب مستكشف Windows مع دعم كامل للغة العربية</summary>
+  <description>
+    <p>LRfiles is a fast GTK4 file manager for Linux inspired by Windows Explorer, with complete Arabic support (translated interface, RTL mirroring, Arabic text shaping and search).</p>
+    <ul>
+      <li>Tabs with smooth drag reordering, command bar, breadcrumbs and search</li>
+      <li>Details, Icons and List views with resizable columns and in-place rename</li>
+      <li>This PC page with drive usage bars and mount/unmount support</li>
+      <li>Recycle Bin, Quick Look, Undo, copy/move progress with percentage</li>
+      <li>Light, Dark, AMOLED and live System themes</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">org.lrfiles.LRfiles.desktop</launchable>
+  <url type="homepage">https://github.com.aminhuseein/LRfiles</url>
+  <url type="bugtracker">https://github.com.aminhuseein/LRfiles/issues</url>
+  <url type="vcs-browser">https://github.com.aminhuseein/LRfiles</url>
+  <developer id="github.com.aminhuseein">
+    <name>AminHuseein</name>
+  </developer>
+  <screenshots>
+    <screenshot type="default">
+      <caption>AMOLED theme details view</caption>
+      <image>https://raw.githubusercontent.com/AminHuseein/LRfiles/main/docs/amoled-details.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Arabic RTL details view</caption>
+      <image>https://raw.githubusercontent.com/AminHuseein/LRfiles/main/docs/screenshot-ar.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>This PC with folder tiles and drives</caption>
+      <image>https://raw.githubusercontent.com/AminHuseein/LRfiles/main/docs/thispc-en.png</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="1.1.0" date="2026-12-31">
+      <description>
+        <p>Adds the AMOLED theme, Compact Native dialogs, inline rename, type-ahead selection, startup location, resizable details columns and sidebar polish.</p>
+      </description>
+    </release>
+  </releases>
+  <categories>
+    <category>System</category>
+    <category>FileTools</category>
+    <category>FileManager</category>
+  </categories>
+  <keywords>
+    <keyword>files</keyword>
+    <keyword>file manager</keyword>
+    <keyword>explorer</keyword>
+    <keyword>folder</keyword>
+    <keyword>arabic</keyword>
+    <keyword>RTL</keyword>
+  </keywords>
+  <content_rating type="oars-1.1"/>
+</component>

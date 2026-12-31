@@ -712,7 +712,7 @@ impl App {
             .default_width(460)
             .title(i18n::properties_of(lang, &drive.name))
             .build();
-        dialogs::style_window(&window, lang, dark);
+        dialogs::style_window(&window, lang, dark, self.amoled());
 
         let card = gtk::Box::new(Orientation::Vertical, 8);
         card.add_css_class("dialog-card");

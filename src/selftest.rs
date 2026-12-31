@@ -2,6 +2,7 @@
 //! and verifies navigation, sorting, views, search, copy/paste, trash,
 //! properties, themes, language switching and screenshots.
 
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -82,6 +83,7 @@ pub fn prepare_launch(launch: &mut Launch) -> PathBuf {
     write(fixture.join("shortcut.desktop"), b"[Desktop Entry]\nName=Demo\n");
     write(fixture.join("to_move.txt"), b"move me\n");
     write(fixture.join("to_rename.txt"), b"rename me\n");
+    write(fixture.join("inline_me.txt"), b"rename me inline\n");
     write(fixture.join("trash_me.txt"), b"trash me\n");
     write(fixture.join("folder_to_copy/nested.txt"), b"nested\n");
     write(fixture.join("folder_to_copy/sub/deep.txt"), b"deep\n");
@@ -662,6 +664,21 @@ pub fn run(app: &Rc<App>) -> i32 {
         app.select_names(&["report.txt", "notes.md"]) == 2 && app.selected_count() == 2,
         format!("{}", app.selected_count()),
     );
+    h.settle(120);
+    {
+        let status = app
+            .ui
+            .borrow()
+            .clone()
+            .map(|u| u.status_left.text().to_string())
+            .unwrap_or_default();
+        let want = crate::i18n::selected_of(Lang::En, 2, dnames.len() as u64);
+        h.check(
+            "status bar shows selected count out of the current folder",
+            status == want,
+            format!("status={status:?} want={want:?}"),
+        );
+    }
     h.settle(200);
     h.shot("04_en_selection.png");
     app.select_all_entries();
@@ -682,6 +699,296 @@ pub fn run(app: &Rc<App>) -> i32 {
     h.check("forward to Documents", h.current() == Location::Local(docs.clone()), format!("{:?}", h.current()));
     app.go_up();
     h.check("up to fixture root", h.current() == Location::Local(fixture.clone()), format!("{:?}", h.current()));
+
+    // ------------------------------------------------------------------
+    // Type-ahead, Escape/blank deselect, inline rename, layout polish
+    // ------------------------------------------------------------------
+    {
+        let root_ui = app.ui.borrow().clone().expect("UI");
+        let root_total = app.state.borrow().entries.len() as u64;
+
+        // Status bar: "X of Y items selected" in the current folder.
+        let picked = app.select_names(&["text.txt", "data.bin"]);
+        h.settle(80);
+        let status_sel = root_ui.status_left.text().to_string();
+        let want_sel = crate::i18n::selected_of(Lang::En, 2, root_total);
+        h.check(
+            "status bar shows selection out of the current folder (root)",
+            picked == 2 && status_sel == want_sel,
+            format!("picked={picked} status={status_sel:?} want={want_sel:?}"),
+        );
+        app.select_none_entries();
+        h.settle(60);
+        let status_none = root_ui.status_left.text().to_string();
+        h.check(
+            "status bar returns to plain item count when nothing is selected",
+            status_none == crate::i18n::items(Lang::En, root_total),
+            format!("status={status_none:?}"),
+        );
+
+        // Escape clears the selection from the file view.
+        app.select_names(&["text.txt", "data.bin"]);
+        app.focus_file_view();
+        h.settle(80);
+        let esc = app.handle_window_key(gdk::Key::Escape, gdk::ModifierType::empty());
+        h.check(
+            "Escape clears the file selection",
+            matches!(esc, glib::Propagation::Stop) && app.selected_count() == 0,
+            format!("esc={esc:?} sel={}", app.selected_count()),
+        );
+
+        // Clicking blank view background clears the selection.
+        let picked_blank = app.select_names(&["text.txt"]);
+        app.handle_blank_area_click();
+        h.settle(60);
+        h.check(
+            "clicking blank view space clears the selection",
+            picked_blank == 1 && app.selected_count() == 0,
+            format!("picked={picked_blank} sel={}", app.selected_count()),
+        );
+
+        // Type-ahead ("k" style search) selects items by name prefix.
+        app.select_none_entries();
+        app.typeahead.borrow_mut().buffer.clear();
+        let ta_d = app.typeahead_select('d');
+        let sel_d = app
+            .selected_entries()
+            .first()
+            .map(|e| e.name.clone())
+            .unwrap_or_default();
+        let ta_o = app.typeahead_select('o');
+        let sel_do = app
+            .selected_entries()
+            .first()
+            .map(|e| e.name.clone())
+            .unwrap_or_default();
+        app.typeahead.borrow_mut().buffer.clear();
+        app.select_none_entries();
+        let mut typed_pac = true;
+        for ch in "pac".chars() {
+            typed_pac &= app.typeahead_select(ch);
+        }
+        let sel_pac = app
+            .selected_entries()
+            .first()
+            .map(|e| e.name.clone())
+            .unwrap_or_default();
+        h.check(
+            "type-ahead selects items starting with the typed letters",
+            ta_d && ta_o && typed_pac && sel_d == "Desktop" && sel_do == "Documents" && sel_pac == "package.deb",
+            format!("d={ta_d}/{sel_d} do={ta_o}/{sel_do} pac={typed_pac}/{sel_pac}"),
+        );
+        app.typeahead.borrow_mut().buffer.clear();
+        app.select_none_entries();
+        let p1 = app.typeahead_select('p');
+        let n1 = app
+            .selected_entries()
+            .first()
+            .map(|e| e.name.clone())
+            .unwrap_or_default();
+        let p2 = app.typeahead_select('p');
+        let n2 = app
+            .selected_entries()
+            .first()
+            .map(|e| e.name.clone())
+            .unwrap_or_default();
+        h.check(
+            "repeating a letter cycles through type-ahead matches",
+            p1 && p2 && n1 == "Pictures" && n2 == "Projects",
+            format!("n1={n1:?} n2={n2:?}"),
+        );
+        // Changing your mind: "d" selects Desktop, then "s" (no "ds…" match)
+        // starts a fresh search and jumps to the first s-item.
+        app.typeahead.borrow_mut().buffer.clear();
+        app.select_none_entries();
+        let first_d = app.typeahead_select('d');
+        let first_d_name = app
+            .selected_entries()
+            .first()
+            .map(|e| e.name.clone())
+            .unwrap_or_default();
+        let then_s = app.typeahead_select('s');
+        let then_s_name = app
+            .selected_entries()
+            .first()
+            .map(|e| e.name.clone())
+            .unwrap_or_default();
+        h.check(
+            "type-ahead restarts with the new letter when the extended prefix has no match",
+            first_d && then_s && first_d_name == "Desktop" && then_s_name == "script.py",
+            format!("d={first_d}/{first_d_name} s={then_s}/{then_s_name}"),
+        );
+        app.typeahead.borrow_mut().buffer.clear();
+        app.select_none_entries();
+
+        // Inline rename (Windows Explorer style) in Details, Icons and List.
+        app.set_view_mode(crate::model::ViewMode::Details);
+        h.settle(120);
+        app.select_names(&["inline_me.txt"]);
+        h.settle(100);
+        app.action_rename();
+        h.settle(150);
+        let edit_widget = app.inline_rename_widget();
+        let in_row = edit_widget
+            .as_ref()
+            .map(|e| {
+                gtk::prelude::WidgetExt::is_visible(e)
+                    && e.root()
+                        .and_then(|r| r.downcast::<gtk::Window>().ok())
+                        .map(|w| w == root_ui.window)
+                        .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        let extra_windows = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Window>().ok())
+            .filter(|w| w.is_visible() && w != &root_ui.window)
+            .count();
+        h.check(
+            "F2 opens an in-place rename box in the file row (no dialog window)",
+            app.inline_rename_active() && in_row && extra_windows == 0,
+            format!("active={} in_row={in_row} extra_windows={extra_windows}", app.inline_rename_active()),
+        );
+        h.settle(100);
+        h.shot("44_en_inline_rename.png");
+        if let Some(e) = edit_widget {
+            e.set_text("inline_done.txt");
+            app.commit_inline_rename(&e);
+        }
+        let inline_done = h.pump_until(1500, || {
+            app.displayed_names().contains(&"inline_done.txt".to_string())
+                && app.selected_names_contains("inline_done.txt")
+        });
+        h.check(
+            "inline rename commits and keeps the renamed item selected",
+            inline_done
+                && fixture.join("inline_done.txt").is_file()
+                && !fixture.join("inline_me.txt").exists()
+                && !app.inline_rename_active(),
+            format!("done={inline_done} active={}", app.inline_rename_active()),
+        );
+        app.select_names(&["inline_done.txt"]);
+        h.settle(80);
+        app.action_rename();
+        h.settle(140);
+        let cancel_ok = if let Some(e) = app.inline_rename_widget() {
+            e.set_text("cancelled_inline.txt");
+            app.cancel_inline_rename(&e);
+            true
+        } else {
+            false
+        };
+        h.check(
+            "Escape cancels inline rename without changing the file",
+            cancel_ok
+                && fixture.join("inline_done.txt").is_file()
+                && !fixture.join("cancelled_inline.txt").exists()
+                && !app.inline_rename_active(),
+            format!(
+                "cancel_ok={cancel_ok} active={} old_exists={} new_exists={}",
+                app.inline_rename_active(),
+                fixture.join("inline_done.txt").is_file(),
+                fixture.join("cancelled_inline.txt").exists()
+            ),
+        );
+        // Clicking/focusing elsewhere commits the rename (focus leaves box).
+        app.select_names(&["inline_done.txt"]);
+        h.settle(80);
+        app.action_rename();
+        h.settle(140);
+        let had_focus_edit = app.inline_rename_widget().is_some();
+        let _ = gtk::prelude::GtkWindowExt::set_focus(&root_ui.window, None::<&gtk::Widget>);
+        h.settle(220);
+        h.check(
+            "inline rename commits when focus leaves the edit box",
+            had_focus_edit
+                && !app.inline_rename_active()
+                && fixture.join("inline_done.txt").is_file(),
+            format!(
+                "had_edit={had_focus_edit} active={} window_active={}",
+                app.inline_rename_active(),
+                root_ui.window.is_active()
+            ),
+        );
+
+        let mut views_ok = true;
+        let mut views_detail = String::new();
+        for mode in [crate::model::ViewMode::Icons, crate::model::ViewMode::List] {
+            app.set_view_mode(mode);
+            h.settle(220);
+            app.select_names(&["inline_done.txt"]);
+            h.settle(100);
+            app.action_rename();
+            h.settle(150);
+            let ok = app
+                .inline_rename_widget()
+                .map(|e| gtk::prelude::WidgetExt::is_visible(&e))
+                .unwrap_or(false);
+            views_detail.push_str(&format!("{mode:?}:{ok} "));
+            views_ok &= ok;
+            if let Some(e) = app.inline_rename_widget() {
+                app.cancel_inline_rename(&e);
+            }
+            h.settle(90);
+        }
+        app.set_view_mode(crate::model::ViewMode::Details);
+        h.settle(150);
+        h.check(
+            "inline rename is available in Icons and List views too",
+            views_ok,
+            views_detail,
+        );
+
+        // Details columns: fixed/resizable (no stretch to fill) + persisted widths.
+        let columns_info = {
+            let pc = app.ui.borrow().clone().unwrap();
+            let cols = pc.details_view.columns();
+            let mut info = Vec::new();
+            for i in 0..cols.n_items() {
+                if let Some(obj) = cols.item(i) {
+                    if let Ok(col) = obj.downcast::<gtk::ColumnViewColumn>() {
+                        info.push((col.is_resizable(), col.expands(), col.fixed_width()));
+                    }
+                }
+            }
+            info
+        };
+        let cfg_cols = app.state.borrow().cfg.clone();
+        let want_cols = vec![
+            (true, false, cfg_cols.col_name_width),
+            (true, false, cfg_cols.col_date_width),
+            (true, false, cfg_cols.col_type_width),
+            (true, false, cfg_cols.col_size_width),
+        ];
+        h.check(
+            "details columns are resizable, fixed-width and persist",
+            columns_info == want_cols && cfg_cols.col_name_width == 340 && cfg_cols.col_size_width == 108,
+            format!("got={columns_info:?} want={want_cols:?}"),
+        );
+
+        // Startup location setting applies immediately when chosen.
+        app.set_startup_location("thispc");
+        let start_thispc = app.startup_location() == "thispc"
+            && matches!(app.state.borrow().cfg.initial_location(), Location::ThisPc)
+            && app.current_location() == Location::ThisPc;
+        app.set_startup_location("downloads");
+        let downloads_dir = crate::model::special_dir_path(glib::UserDirectory::Downloads);
+        let start_downloads = app.startup_location() == "downloads"
+            && matches!(app.state.borrow().cfg.initial_location(), Location::Local(p) if Some(&p) == downloads_dir.as_ref())
+            && matches!(app.current_location(), Location::Local(p) if Some(&p) == downloads_dir.as_ref());
+        app.set_startup_location("last");
+        let start_last = app.startup_location() == "last"
+            && matches!(app.current_location(), Location::Local(p) if Some(&p) == downloads_dir.as_ref());
+        h.check(
+            "startup location setting applies immediately when chosen",
+            start_thispc && start_downloads && start_last,
+            format!("thispc={start_thispc} downloads={start_downloads} last={start_last}"),
+        );
+        app.navigate(Location::Local(fixture.clone()), true);
+        h.settle(120);
+        app.select_none_entries();
+        app.typeahead.borrow_mut().buffer.clear();
+    }
 
     // ------------------------------------------------------------------
     // Tabs
@@ -1173,7 +1480,7 @@ pub fn run(app: &Rc<App>) -> i32 {
                 && c.popover.position() == gtk::PositionType::Right
                 && c.popover.parent().is_some()
         });
-        let theme_has_all = ["Light", "Dark", "System"]
+        let theme_has_all = ["Light", "Dark", "AMOLED", "System"]
             .iter()
             .all(|t| theme_labels.iter().any(|l| l == t));
         h.check(
@@ -1182,7 +1489,7 @@ pub fn run(app: &Rc<App>) -> i32 {
             format!("hovered={theme_hovered} opened={theme_opened} side={theme_side:?} labels={theme_labels:?}"),
         );
         h.check(
-            "Theme submenu lists Light, Dark and System (match system theme)",
+            "Theme submenu lists Light, Dark, AMOLED and System (match system theme)",
             theme_has_all,
             format!("{theme_labels:?}"),
         );
@@ -1190,6 +1497,42 @@ pub fn run(app: &Rc<App>) -> i32 {
             h.wait_ready(&c.popover, 1500);
             let pop = c.popover.clone();
             h.shot_widget("19b_en_theme_submenu.png", &pop);
+        }
+
+        // Hover "Startup location": its flyout lists the startup choices.
+        let _ = hover_menu_row(&root, "Refresh");
+        h.settle(160);
+        let startup_hovered = hover_menu_row(&root, "Startup location");
+        let startup_opened = wait_flyout(
+            &mut h,
+            &root,
+            &["Last opened folder", "Home", "This PC", "Desktop", "Documents", "Downloads"],
+        );
+        h.settle(140);
+        let startup_child = root.active_child();
+        let startup_labels: Vec<String> = startup_child
+            .as_ref()
+            .map(|c| popup_texts(&c.popover))
+            .unwrap_or_default();
+        let startup_all = [
+            "Last opened folder",
+            "Home",
+            "This PC",
+            "Desktop",
+            "Documents",
+            "Downloads",
+        ]
+        .iter()
+        .all(|w| startup_labels.iter().any(|l| l == w));
+        h.check(
+            "hovering Startup location opens the submenu with all startup choices",
+            startup_hovered && startup_opened && startup_all,
+            format!("hovered={startup_hovered} opened={startup_opened} labels={startup_labels:?}"),
+        );
+        if let Some(c) = &startup_child {
+            h.wait_ready(&c.popover, 1500);
+            let pop = c.popover.clone();
+            h.shot_widget("19c_en_startup_submenu.png", &pop);
         }
 
         // Hovering a regular row closes the open flyout.
@@ -1370,7 +1713,10 @@ pub fn run(app: &Rc<App>) -> i32 {
             }
             h.check(
                 "Theme submenu opens on hover in dark mode",
-                hovered && opened && labels.iter().any(|l| l == "System"),
+                hovered
+                    && opened
+                    && labels.iter().any(|l| l == "AMOLED")
+                    && labels.iter().any(|l| l == "System"),
                 format!("hovered={hovered} opened={opened} labels={labels:?}"),
             );
             app.close_popups();
@@ -1446,14 +1792,333 @@ pub fn run(app: &Rc<App>) -> i32 {
         app.on_system_theme_changed();
         h.settle(100);
         let explicit_dark = app.dark() && ui.window.has_css_class("dark");
+        // AMOLED is a pure-black variant of dark; it must ignore desktop changes.
+        app.set_theme_mode(ThemeMode::Amoled);
+        h.settle(250);
+        let amoled_applied = app.theme_mode() == ThemeMode::Amoled
+            && app.dark()
+            && app.amoled()
+            && ui.window.has_css_class("dark")
+            && ui.window.has_css_class("amoled");
+        *app.system_dark_override.borrow_mut() = Some(false);
+        app.on_system_theme_changed();
+        h.settle(120);
+        let amoled_ignores = app.theme_mode() == ThemeMode::Amoled
+            && app.dark()
+            && app.amoled()
+            && ui.window.has_css_class("amoled");
+        h.shot("12b_en_amoled_details.png");
+        h.check(
+            "AMOLED theme applies the dark variant with pure-black chrome and lighter content area, ignoring desktop changes",
+            amoled_applied && amoled_ignores,
+            format!(
+                "applied={amoled_applied} ignores={amoled_ignores} dark={} amoled={}",
+                app.dark(),
+                app.amoled()
+            ),
+        );
         *app.system_dark_override.borrow_mut() = None;
         app.set_theme_mode(ThemeMode::Light);
         h.settle(180);
         h.check(
-            "explicit Dark mode ignores desktop changes and returns to Light",
-            explicit_dark && !app.dark() && !ui.window.has_css_class("dark"),
-            format!("explicit_dark={explicit_dark} dark_now={}", app.dark()),
+            "explicit Dark/AMOLED modes ignore desktop changes and return to Light",
+            explicit_dark
+                && !app.dark()
+                && !app.amoled()
+                && !ui.window.has_css_class("dark")
+                && !ui.window.has_css_class("amoled"),
+            format!(
+                "explicit_dark={explicit_dark} dark_now={} amoled_now={}",
+                app.dark(),
+                app.amoled()
+            ),
         );
+    }
+
+    // ---- Compact Native dialogs: themed, RTL, destructive warning, buttons ----
+    {
+        use crate::dialogs;
+        let parent: gtk::Window = ui.window.clone().upcast();
+        let find_button = |win: &gtk::Window, label: &str| -> Option<gtk::Button> {
+            descendants::<gtk::Button>(win)
+                .into_iter()
+                .find(|b| labels_in(b).iter().any(|l| l.text() == label))
+        };
+
+        // About (dark)
+        let about_dark = dialogs::about(&parent, Lang::En, true, false);
+        h.settle(140);
+        let about_texts: Vec<String> = labels_in(&about_dark)
+            .iter()
+            .map(|l| l.text().to_string())
+            .collect();
+        let about_dark_ok = about_dark.is_mapped()
+            && about_dark.has_css_class("dialog-window")
+            && about_dark.has_css_class("dark")
+            && !about_dark.has_css_class("amoled")
+            && about_texts.iter().any(|s| s.contains("LRfiles"))
+            && about_texts.iter().any(|s| s.contains("Version"))
+            && about_texts.iter().any(|s| s.contains("MIT License"));
+        h.check(
+            "About dialog is a themed Compact Native dialog (dark)",
+            about_dark_ok,
+            format!("mapped={} texts={about_texts:?}", about_dark.is_mapped()),
+        );
+        if about_dark.is_mapped() {
+            h.shot_widget("40_en_about_dark.png", &about_dark);
+        }
+        about_dark.close();
+        h.settle(100);
+
+        // About (AMOLED)
+        let about_amoled = dialogs::about(&parent, Lang::En, true, true);
+        h.settle(140);
+        h.check(
+            "About dialog follows the AMOLED theme",
+            about_amoled.is_mapped()
+                && about_amoled.has_css_class("dark")
+                && about_amoled.has_css_class("amoled"),
+            format!(
+                "dark={} amoled={}",
+                about_amoled.has_css_class("dark"),
+                about_amoled.has_css_class("amoled")
+            ),
+        );
+        if about_amoled.is_mapped() {
+            h.shot_widget("41_en_about_amoled.png", &about_amoled);
+        }
+        about_amoled.close();
+        h.settle(100);
+
+        // About (Arabic RTL)
+        let about_ar = dialogs::about(&parent, Lang::Ar, true, false);
+        h.settle(140);
+        h.check(
+            "About dialog in Arabic is RTL",
+            about_ar.direction() == gtk::TextDirection::Rtl && about_ar.has_css_class("rtl"),
+            format!("dir={:?}", about_ar.direction()),
+        );
+        about_ar.close();
+        h.settle(100);
+
+        // Move to Recycle Bin: blue primary action, reversible note.
+        let move_win = dialogs::confirm_move_to_trash(&parent, Lang::En, true, false, 3, || {});
+        h.settle(140);
+        let move_texts: Vec<String> = labels_in(&move_win)
+            .iter()
+            .map(|l| l.text().to_string())
+            .collect();
+        let move_ok = move_win.has_css_class("dark")
+            && !move_win.has_css_class("amoled")
+            && move_texts.iter().any(|s| s.contains("Move 3 items to the Recycle Bin?"))
+            && move_texts.iter().any(|s| s.contains("restore them later"))
+            && find_button(&move_win, "Move to Recycle Bin").is_some()
+            && find_button(&move_win, "Cancel").is_some();
+        h.check(
+            "Move to Recycle Bin dialog shows reversible hint and themed buttons",
+            move_ok,
+            format!("texts={move_texts:?}"),
+        );
+        move_win.close();
+        h.settle(100);
+
+        // Permanent delete (AMOLED): strong warning, chips, danger action.
+        let clicked = Rc::new(Cell::new(false));
+        let clicked_cb = clicked.clone();
+        let names = vec![
+            "report.txt".to_string(),
+            "budget.xlsx".to_string(),
+            "notes.txt".to_string(),
+            "more.txt".to_string(),
+        ];
+        let del_win = dialogs::confirm_permanent_delete(
+            &parent,
+            Lang::En,
+            true,
+            true,
+            &names,
+            4,
+            move || clicked_cb.set(true),
+        );
+        h.settle(160);
+        let del_texts: Vec<String> = labels_in(&del_win)
+            .iter()
+            .map(|l| l.text().to_string())
+            .collect();
+        let del_has = del_win.has_css_class("dark")
+            && del_win.has_css_class("amoled")
+            && del_win.title().as_deref() == Some("Delete permanently?")
+            && del_texts.iter().any(|s| s.contains("Permanently delete 4 items?"))
+            && del_texts.iter().any(|s| s.contains("cannot be undone"))
+            && del_texts.iter().any(|s| s == "report.txt")
+            && del_texts.iter().any(|s| s == "+1")
+            && find_button(&del_win, "Delete permanently").is_some()
+            && find_button(&del_win, "Cancel").is_some();
+        h.check(
+            "Permanent delete dialog shows danger warning, item chips and compact buttons",
+            del_has,
+            format!("texts={del_texts:?}"),
+        );
+        if del_win.is_mapped() {
+            h.shot_widget("42_en_permanent_delete_amoled.png", &del_win);
+        }
+        if let Some(btn) = find_button(&del_win, "Delete permanently") {
+            btn.emit_clicked();
+        }
+        h.settle(140);
+        h.check(
+            "Permanent delete dialog runs its action only on the danger button",
+            clicked.get(),
+            "callback did not fire",
+        );
+
+        // Closing / cancelling the delete dialog must not confirm.
+        let canceled_cb = Rc::new(Cell::new(false));
+        let canceled_cb2 = canceled_cb.clone();
+        let cancel_win = dialogs::confirm_permanent_delete(
+            &parent,
+            Lang::En,
+            true,
+            false,
+            &names,
+            4,
+            move || canceled_cb2.set(true),
+        );
+        h.settle(120);
+        cancel_win.close();
+        h.settle(120);
+        h.check(
+            "Closing the permanent delete dialog cancels (no deletion)",
+            !canceled_cb.get(),
+            "callback fired on close",
+        );
+
+        // Arabic RTL permanent delete sample.
+        let ar_win = dialogs::confirm_permanent_delete(
+            &parent,
+            Lang::Ar,
+            true,
+            false,
+            &names[..2],
+            3,
+            || {},
+        );
+        h.settle(160);
+        let ar_ok = ar_win.direction() == gtk::TextDirection::Rtl
+            && ar_win.has_css_class("rtl")
+            && labels_in(&ar_win)
+                .iter()
+                .any(|l| l.text() == t(Lang::Ar, Msg::DeletePermanent));
+        h.check(
+            "Permanent delete dialog in Arabic is RTL with Arabic buttons",
+            ar_ok,
+            format!("dir={:?}", ar_win.direction()),
+        );
+        if ar_win.is_mapped() {
+            h.shot_widget("43_ar_permanent_delete_dark.png", &ar_win);
+        }
+        ar_win.close();
+        h.settle(120);
+
+        // Conflict dialog: four compact buttons and callback mapping.
+        let choice = Rc::new(Cell::new(usize::MAX));
+        let choice_cb = choice.clone();
+        let conflict_win = dialogs::conflict_choice(
+            &parent,
+            Lang::En,
+            true,
+            false,
+            "report.txt",
+            move |c| choice_cb.set(c),
+        );
+        h.settle(140);
+        let conflict_buttons_ok = ["Cancel", "Skip", "Keep both", "Replace"]
+            .iter()
+            .all(|l| find_button(&conflict_win, l).is_some());
+        if let Some(btn) = find_button(&conflict_win, "Replace") {
+            btn.emit_clicked();
+        }
+        h.settle(140);
+        h.check(
+            "Conflict dialog is themed with four buttons and Replace maps to choice 3",
+            conflict_win.has_css_class("dark")
+                && conflict_buttons_ok
+                && choice.get() == 3,
+            format!("buttons={conflict_buttons_ok} choice={}", choice.get()),
+        );
+    }
+
+    // ---- action_delete uses the custom themed dialogs (integration) ----
+    {
+        let find_button = |win: &gtk::Window, label: &str| -> Option<gtk::Button> {
+            descendants::<gtk::Button>(win)
+                .into_iter()
+                .find(|b| labels_in(b).iter().any(|l| l.text() == label))
+        };
+        app.navigate(Location::Local(fixture.clone()), true);
+        h.settle(120);
+        let selected = app.select_names(&["text.txt"]) == 1;
+        app.action_delete(false);
+        let mut trash_win: Option<gtk::Window> = None;
+        let opened = h.pump_until(1500, || {
+            trash_win = gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                .find(|w| w.title().as_deref() == Some(t(Lang::En, Msg::ConfirmDeleteTitle)));
+            trash_win.is_some()
+        });
+        h.settle(120);
+        let mut trash_ok = false;
+        if let Some(win) = &trash_win {
+            let texts: Vec<String> = labels_in(win).iter().map(|l| l.text().to_string()).collect();
+            trash_ok = texts.iter().any(|s| s == &crate::i18n::confirm_move_to_trash(Lang::En, 1))
+                && texts.iter().any(|s| s == t(Lang::En, Msg::RestoreLaterHint))
+                && find_button(win, t(Lang::En, Msg::MoveToRecycleBin)).is_some()
+                && find_button(win, t(Lang::En, Msg::Cancel)).is_some();
+            if let Some(btn) = find_button(win, t(Lang::En, Msg::Cancel)) {
+                btn.emit_clicked();
+            }
+        }
+        h.settle(140);
+        h.check(
+            "Move to Recycle Bin action opens the themed dialog and Cancel keeps the file",
+            opened && selected && trash_ok && fixture.join("text.txt").is_file(),
+            format!("opened={opened} text={trash_ok}"),
+        );
+
+        let selected = app.select_names(&["text.txt"]) == 1;
+        app.action_delete(true);
+        let mut perm_win: Option<gtk::Window> = None;
+        let opened = h.pump_until(1500, || {
+            perm_win = gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                .find(|w| {
+                    w.title().as_deref() == Some(t(Lang::En, Msg::ConfirmPermanentDeleteTitle))
+                });
+            perm_win.is_some()
+        });
+        h.settle(120);
+        let mut perm_ok = false;
+        if let Some(win) = &perm_win {
+            let texts: Vec<String> = labels_in(win).iter().map(|l| l.text().to_string()).collect();
+            perm_ok = texts.iter().any(|s| s == &crate::i18n::confirm_permanent_delete(Lang::En, 1))
+                && texts.iter().any(|s| s == t(Lang::En, Msg::CannotUndoWarning))
+                && find_button(win, t(Lang::En, Msg::DeletePermanent)).is_some()
+                && find_button(win, t(Lang::En, Msg::Cancel)).is_some();
+            if let Some(btn) = find_button(win, t(Lang::En, Msg::Cancel)) {
+                btn.emit_clicked();
+            }
+        }
+        h.settle(140);
+        h.check(
+            "Permanent delete action opens the danger dialog and Cancel keeps the file",
+            opened && selected && perm_ok && fixture.join("text.txt").is_file(),
+            format!("opened={opened} text={perm_ok}"),
+        );
+        // Restore the folder the later language-rebuild check expects.
+        app.navigate(Location::Local(docs.clone()), true);
+        h.settle(120);
     }
 
     // ------------------------------------------------------------------
@@ -1640,11 +2305,11 @@ pub fn run(app: &Rc<App>) -> i32 {
                     && c.popover.position() == gtk::PositionType::Left
                     && c.popover.direction() == gtk::TextDirection::Rtl
             });
-            let has_ar = [Msg::Light, Msg::Dark, Msg::System]
+            let has_ar = [Msg::Light, Msg::Dark, Msg::Amoled, Msg::System]
                 .iter()
                 .all(|m| texts.iter().any(|s| s == t(Lang::Ar, *m)));
             h.check(
-                "in Arabic, hovering المظهر opens the submenu on the left (RTL) with فاتح/داكن/النظام",
+                "in Arabic, hovering المظهر opens the submenu on the left (RTL) with AMOLED and Arabic theme names",
                 hovered && opened && left_side == Some(true) && has_ar,
                 format!("hovered={hovered} opened={opened} left={left_side:?} texts={texts:?}"),
             );
@@ -1655,7 +2320,7 @@ pub fn run(app: &Rc<App>) -> i32 {
             }
         } else {
             h.check(
-                "in Arabic, hovering المظهر opens the submenu on the left (RTL) with فاتح/داكن/النظام",
+                "in Arabic, hovering المظهر opens the submenu on the left (RTL) with AMOLED and Arabic theme names",
                 false,
                 "no popup root",
             );
@@ -1837,6 +2502,31 @@ pub fn run(app: &Rc<App>) -> i32 {
                 && pc_labels.iter().any(|s| s == "Data Disk")
                 && pc_labels.iter().any(|s| s == "Backup"),
             format!("cards={cards} sidebar_dev={sidebar_dev_rows} labels={pc_labels:?}"),
+        );
+    }
+
+    // ---- Sidebar polish: colour-coded icons and compact drive usage bars ----
+    {
+        let sidebar = app.ui.borrow().clone().unwrap().sidebar.clone();
+        let imgs: Vec<gtk::Image> = descendants(&sidebar);
+        let icons_ok = ["sidebar-icon-home", "sidebar-icon-pc", "sidebar-icon-trash", "sidebar-icon-drive"]
+            .iter()
+            .all(|c| imgs.iter().any(|i| i.has_css_class(c)));
+        let bars: Vec<gtk::ProgressBar> = descendants(&sidebar);
+        let bars_ok = bars.iter().any(|b| {
+            b.has_css_class("sidebar-drive-usage")
+                && b.fraction() > 0.0
+                && b.fraction() <= 1.0
+        });
+        h.check(
+            "sidebar icons are colour-coded",
+            icons_ok,
+            format!("images={} classes_ok={icons_ok}", imgs.len()),
+        );
+        h.check(
+            "mounted drives show a compact usage bar in the sidebar",
+            bars_ok,
+            format!("bars={}", bars.len()),
         );
     }
 
@@ -2918,6 +3608,9 @@ pub fn run(app: &Rc<App>) -> i32 {
         existed && loaded.lang == Lang::En && loaded.view == "details" && loaded.sort_key == "name"
             && loaded.sort_asc && loaded.last_location == fixture.to_string_lossy()
             && loaded.show_unmounted_drives && !loaded.show_extensions && !loaded.single_click
+            && loaded.startup_location() == "last"
+            && loaded.col_name_width == snap.col_name_width
+            && loaded.col_size_width == snap.col_size_width
             && loaded.theme_mode() == crate::config::ThemeMode::Light,
         format!("{loaded:?}"),
     );

@@ -2,6 +2,32 @@
 
 All notable changes to LRfiles are documented in this file.
 
+## [1.1.0] - 2026-12-31
+
+### Added
+
+- **AMOLED theme:** a fourth appearance option (Light / Dark / AMOLED / System) with pure-black (`#000000`) chrome, a slightly lighter near-black content area and near-black surfaces for OLED screens. Available from the Theme submenu and `--theme amoled`, persisted as `"amoled"` in the config.
+- **Compact Native dialogs (KDE Breeze–inspired):** About, move to Recycle Bin, permanent delete, Empty Recycle Bin, file conflict, error/message, prompt and progress dialogs now use custom compact themed windows with semantic neutral/primary/danger buttons, RTL Arabic support and dark/AMOLED styling.
+- **Stronger permanent-delete warning:** red danger icon/button, explicit “cannot be undone” warning panel, item chips (up to three names plus “+N”), and Cancel focused by default so Enter does not wipe files by accident. Move to Recycle Bin stays a blue primary action with a “restore later” hint.
+- **Single-surface dialogs:** removed the inner card border/background and duplicated heading inside Compact Native dialogs, so dialogs are one smooth surface with the icon beside the main message.
+- **Type-ahead restarts cleanly:** if extending the current typed prefix matches nothing, the newest letter starts a fresh search immediately (so after `k` selects a file, typing `s` jumps to the first `s` item).
+- **Inline rename like Windows Explorer:** pressing `F2` (or Rename) opens an edit box directly inside the file row/icon cell instead of a dialog window. The full name is edited with the extension left unselected, `Enter` or clicking elsewhere commits, `Esc` cancels, invalid/duplicate names show an error without changing the file, and it works in Details, Icons and List views.
+- **Type-ahead selection:** typing letters in the file view jumps to the first item whose name starts with that prefix (Arabic included); repeating the same letter cycles through matches.
+- **Clear selection:** clicking empty space in a view or pressing `Esc` deselects files; the status bar now shows how many items are selected out of the current folder (`2 of 12 items selected` / `تم تحديد 2 من 12 عنصرًا`).
+- **Startup location setting with immediate effect:** choose what a new LRfiles window opens in from **More → Startup location** — Last opened folder, Home, This PC, Desktop, Documents or Downloads. Selecting Home / This PC / Desktop / Documents / Downloads navigates the current window there right away and saves the config immediately, so new windows and the next launch use it without closing the app first (explicit CLI paths still override it).
+- **Sidebar polish:** colour-coded icons for Home, Desktop, Documents, Downloads, Pictures, Music, Videos, This PC, drives and Recycle Bin; mounted drives now show a compact usage bar instead of free-space text (full details stay in the tooltip).
+- **Details view polish:** columns are fixed-width instead of stretching to fill wide windows, text cells have proper horizontal padding away from the edges, and column widths are resizable by dragging the header edges and saved in the config.
+- **AMOLED refinements:** pure-black chrome (title bar, toolbars, sidebar, status bar) with a slightly lighter near-black content area. Disabled toolbar icons (Cut/Copy/Paste/Rename/Delete) are clearly dimmer than enabled bright icons so unavailable actions are obvious, while remaining readable on black.
+- **CachyOS / Arch packaging:** added AppStream metainfo, an AUR `lrfiles-bin` package template with generator (`packaging/build-aur.sh`) and a CachyOS Package Installer / AUR publishing guide.
+- Added a unit test for startup-location parsing/resolution (42 unit tests total) and self-test coverage for all the new behaviours (248 checks, 43 screenshots).
+
+### Fixed
+
+- Dialogs no longer fall back to GTK's white `AlertDialog` in dark/System/AMOLED themes.
+- Desktop entry icon, About content and conflict actions are now consistently themed and localised.
+- Background folder-monitor refreshes no longer dismiss an active inline rename box, and item root widgets stay registered after list reloads so context-menu and inline-rename lookups work reliably.
+- Disabled toolbar buttons no longer disappear against the AMOLED/black toolbar, while remaining clearly dimmer than enabled buttons so their unavailable state is obvious.
+
 ## [1.0.2] - 2026-12-31
 
 ### Added
