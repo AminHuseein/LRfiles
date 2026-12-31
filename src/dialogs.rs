@@ -236,6 +236,7 @@ pub fn prompt<F>(
 pub struct ProgressDialog {
     pub window: gtk::Window,
     pub bar: gtk::ProgressBar,
+    pub percent: gtk::Label,
     pub label: gtk::Label,
     pub cancel: Arc<AtomicBool>,
 }
@@ -285,6 +286,12 @@ pub fn progress(
     bar.set_pulse_step(0.08);
     card.append(&bar);
 
+    let percent = gtk::Label::new(Some("0%"));
+    percent.add_css_class("progress-percent");
+    percent.set_halign(gtk::Align::End);
+    percent.set_xalign(1.0);
+    card.append(&percent);
+
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     buttons.set_halign(gtk::Align::End);
     let cancel_btn = gtk::Button::with_label(t(lang, Msg::Cancel));
@@ -299,10 +306,12 @@ pub fn progress(
         let cancel = cancel.clone();
         let bar = bar.clone();
         let label = label.clone();
+        let percent = percent.clone();
         cancel_btn.connect_clicked(move |btn| {
             cancel.store(true, Ordering::Relaxed);
             btn.set_sensitive(false);
             label.set_text("…");
+            percent.set_text("0%");
             bar.set_fraction(0.0);
         });
     }
@@ -319,6 +328,7 @@ pub fn progress(
     ProgressDialog {
         window,
         bar,
+        percent,
         label,
         cancel,
     }

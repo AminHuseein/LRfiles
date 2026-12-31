@@ -161,6 +161,7 @@ install_file_manager1_service() {
                 echo "[Service]"
                 echo "ExecStart="
                 echo "ExecStart=$exec_quoted --file-manager1"
+                echo "KillMode=process"
             } > "$dropin_dir/lrfiles.conf"
             systemctl --user unmask plasma-dolphin.service >/dev/null 2>&1 || true
             systemctl --user daemon-reload >/dev/null 2>&1 || true

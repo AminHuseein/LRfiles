@@ -1,6 +1,6 @@
 [package]
 name = "lrfiles"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 description = "LRfiles — a Windows Explorer-style file manager for Linux with full Arabic support"
 license = "MIT"

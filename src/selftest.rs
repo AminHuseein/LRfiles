@@ -857,6 +857,84 @@ pub fn run(app: &Rc<App>) -> i32 {
         "not selected",
     );
 
+    // ---- Copy progress percentage ----
+    {
+        let prog_src_dir = base.join("progress-src");
+        let prog_dst_dir = base.join("progress-dst");
+        let _ = fs::remove_dir_all(&prog_src_dir);
+        let _ = fs::remove_dir_all(&prog_dst_dir);
+        fs::create_dir_all(&prog_src_dir).unwrap();
+        fs::create_dir_all(&prog_dst_dir).unwrap();
+        let big = prog_src_dir.join("big.bin");
+        let big_len = 384u64 * 1024 * 1024;
+        {
+            // Write non-compressible pseudo-random data so the copy takes long
+            // enough for the 60 ms progress timer to observe a live percentage.
+            use std::io::Write;
+            let mut f = fs::File::create(&big).unwrap();
+            let mut buf = vec![0u8; 1024 * 1024];
+            let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+            for _ in 0..(big_len / (1024 * 1024)) {
+                for chunk in buf.chunks_exact_mut(8) {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    chunk.copy_from_slice(&x.to_le_bytes());
+                }
+                f.write_all(&buf).unwrap();
+            }
+        }
+        app.paste_into(prog_dst_dir.clone(), false, vec![big.clone()]);
+        let mut seen_percent = false;
+        let mut seen_fraction = false;
+        let mut last_percent = String::new();
+        let _ = h.pump_until(15000, || {
+            if let Some(win) = gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                .find(|w| w.title().as_deref() == Some(t(Lang::En, Msg::Copying)))
+            {
+                for lbl in labels_in(&win) {
+                    if lbl.has_css_class("progress-percent") {
+                        let t = lbl.text().to_string();
+                        last_percent = t.clone();
+                        if let Some(num) = t
+                            .strip_suffix('%')
+                            .and_then(|n| n.parse::<u32>().ok())
+                        {
+                            if num > 0 && num <= 100 {
+                                seen_percent = true;
+                            }
+                        }
+                    }
+                }
+                if let Some(bar) = descendants::<gtk::ProgressBar>(&win).into_iter().next() {
+                    let f = bar.fraction();
+                    if f > 0.0 && f <= 1.0 {
+                        seen_fraction = true;
+                    }
+                }
+            }
+            !app.paste_busy.get()
+        });
+        let copied_ok = prog_dst_dir
+            .join("big.bin")
+            .metadata()
+            .map(|m| m.len() == big_len)
+            .unwrap_or(false);
+        h.check(
+            "copy progress dialog shows a determinate percentage",
+            copied_ok && (seen_percent || seen_fraction),
+            format!(
+                "copied={copied_ok} seen_percent={seen_percent} seen_fraction={seen_fraction} last_percent={last_percent:?}"
+            ),
+        );
+        let _ = fs::remove_file(&big);
+        let _ = fs::remove_file(prog_dst_dir.join("big.bin"));
+        let _ = fs::remove_dir_all(&prog_src_dir);
+        let _ = fs::remove_dir_all(&prog_dst_dir);
+    }
+
     // ------------------------------------------------------------------
     // New folder / rename
     // ------------------------------------------------------------------

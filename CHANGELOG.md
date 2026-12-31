@@ -2,6 +2,16 @@
 
 All notable changes to LRfiles are documented in this file.
 
+## [1.0.2] - 2026-12-31
+
+### Added
+
+- **Percentage progress for copy and move operations.** The progress dialog now measures the total size first and shows a determinate progress bar plus a live percentage (e.g. `42%`), alongside the current file name and item count. Progress is byte-based across files and recursive folders, falls back to item-count progress when the total size is zero, and still supports cancelling. Added unit tests for the progress maths (41 unit tests total).
+
+### Fixed
+
+- **Windows opened from “Show in folder” / AB Download Manager no longer close after a couple of seconds.** The KDE systemd drop-in for `plasma-dolphin.service` now sets `KillMode=process`, so the spawned LRfiles window is not killed when the on-demand `org.freedesktop.FileManager1` D-Bus helper exits.
+
 ## [1.0.1] - 2026-12-28
 
 ### Fixed

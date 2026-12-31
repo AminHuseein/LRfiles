@@ -495,6 +495,7 @@ window.dialog-window { background-color: #f3f3f3; }
 .progress-bar { min-height: 10px; border-radius: 5px; }
 progressbar progress { background-color: #0067c0; border-radius: 5px; }
 progressbar trough { background-color: #e8e8e8; border-radius: 5px; min-height: 10px; }
+.progress-percent { font-size: 12px; font-weight: 700; color: #0067c0; }
 .cancel-op { min-height: 30px; padding: 3px 16px; }
 
 /* ---------- This PC (folders + drives) ---------- */
@@ -679,6 +680,7 @@ window.dark.dialog-window { background-color: #202020; }
 .dark .prop-name { color: #ffffff; }
 .dark .prop-sep { background-color: #444444; }
 .dark progressbar trough { background-color: #3a3a3a; }
+.dark .progress-percent { color: #4cc2ff; }
 
 
 /* ---------- This PC / Quick Look (dark) ---------- */

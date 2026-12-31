@@ -41,12 +41,61 @@ struct PasteProgress {
     current: String,
     done: usize,
     total: usize,
+    /// True while item byte sizes are being calculated for the progress bar.
+    preparing: bool,
+    /// Total number of bytes to copy/move (0 for empty files/folders).
+    total_bytes: u64,
+    /// Bytes belonging to fully completed items.
+    committed_bytes: u64,
+    /// Value of the shared transferred-bytes counter when the current item started.
+    item_base: u64,
+    /// Precomputed byte size of the current item (used to clamp the counter).
+    item_size: u64,
     finished: bool,
     canceled: bool,
     errors: Vec<String>,
     done_paths: Vec<PathBuf>,
     done_pairs: Vec<(PathBuf, PathBuf)>,
     replaced: bool,
+}
+
+/// Size in bytes of a top-level item for copy/move progress. Symlinks copy no
+/// data, files use their length and folders are summed recursively.
+fn copy_progress_bytes(path: &Path, cancel: &AtomicBool) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() {
+        0
+    } else if meta.is_dir() {
+        model::tree_stats(path, cancel).2
+    } else {
+        meta.len()
+    }
+}
+
+/// Compute the progress bar fraction and whole percentage for a paste job.
+fn compute_paste_progress(
+    bytes_now: u64,
+    total_bytes: u64,
+    committed_bytes: u64,
+    item_base: u64,
+    item_size: u64,
+    done_items: usize,
+    total_items: usize,
+) -> (f64, u32) {
+    let fraction = if total_bytes > 0 {
+        let delta = bytes_now.saturating_sub(item_base).min(item_size);
+        let bytes = committed_bytes.saturating_add(delta).min(total_bytes);
+        bytes as f64 / total_bytes as f64
+    } else if total_items > 0 {
+        done_items.min(total_items) as f64 / total_items as f64
+    } else {
+        1.0
+    };
+    let fraction = fraction.clamp(0.0, 1.0);
+    let pct = ((fraction * 100.0).floor() as u32).min(100);
+    (fraction, pct)
 }
 
 impl App {
@@ -1127,6 +1176,11 @@ impl App {
             current: String::new(),
             done: 0,
             total: items.len(),
+            preparing: true,
+            total_bytes: 0,
+            committed_bytes: 0,
+            item_base: 0,
+            item_size: 0,
             finished: false,
             canceled: false,
             errors: Vec::new(),
@@ -1139,12 +1193,29 @@ impl App {
         let cancel2 = cancel.clone();
         let bytes2 = done_bytes.clone();
         std::thread::spawn(move || {
+            // Measure the total amount of data first so the dialog can show a
+            // real percentage instead of an indeterminate pulsing bar.
+            let mut sizes: Vec<u64> = Vec::with_capacity(items.len());
             for item in &items {
                 if cancel2.load(AtomicOrdering::Relaxed) {
                     break;
                 }
+                sizes.push(copy_progress_bytes(&item.src, &cancel2));
+            }
+            let total_bytes: u64 = sizes.iter().sum();
+            if let Ok(mut p) = prog2.lock() {
+                p.total_bytes = total_bytes;
+                p.preparing = false;
+            }
+            for (idx, item) in items.iter().enumerate() {
+                if cancel2.load(AtomicOrdering::Relaxed) {
+                    break;
+                }
+                let item_size = sizes.get(idx).copied().unwrap_or(0);
                 if let Ok(mut p) = prog2.lock() {
                     p.current = item.name.clone();
+                    p.item_base = bytes2.load(AtomicOrdering::Relaxed);
+                    p.item_size = item_size;
                 }
                 let mut res: std::io::Result<()> = Ok(());
                 if item.replace && std::fs::symlink_metadata(&item.dst).is_ok() {
@@ -1164,11 +1235,19 @@ impl App {
                     Ok(()) => {
                         if let Ok(mut p) = prog2.lock() {
                             p.done += 1;
+                            p.committed_bytes = p.committed_bytes.saturating_add(item_size);
+                            p.item_size = 0;
                             p.done_paths.push(item.dst.clone());
                             p.done_pairs.push((item.src.clone(), item.dst.clone()));
                         }
                     }
                     Err(e) => {
+                        if let Ok(mut p) = prog2.lock() {
+                            // Count a failed item as processed so the percentage
+                            // still reaches 100% when the job finishes.
+                            p.committed_bytes = p.committed_bytes.saturating_add(item_size);
+                            p.item_size = 0;
+                        }
                         if cancel2.load(AtomicOrdering::Relaxed)
                             || e.kind() == std::io::ErrorKind::Interrupted
                         {
@@ -1182,6 +1261,7 @@ impl App {
                 }
             }
             if let Ok(mut p) = prog2.lock() {
+                p.preparing = false;
                 p.finished = true;
                 p.current.clear();
             }
@@ -1190,8 +1270,25 @@ impl App {
         let app = self.clone();
         let prog3 = prog.clone();
         let dialog3 = dialog.clone();
+        let bytes_ui = done_bytes.clone();
         glib::timeout_add_local(Duration::from_millis(60), move || {
-            let (finished, _canceled, errors, done, total, current, done_paths, done_pairs, replaced) = {
+            let bytes_now = bytes_ui.load(AtomicOrdering::Relaxed);
+            let (
+                finished,
+                _canceled,
+                errors,
+                done,
+                total,
+                current,
+                done_paths,
+                done_pairs,
+                replaced,
+                preparing,
+                total_bytes,
+                committed_bytes,
+                item_base,
+                item_size,
+            ) = {
                 let p = prog3.lock().unwrap();
                 (
                     p.finished,
@@ -1203,10 +1300,20 @@ impl App {
                     p.done_paths.clone(),
                     p.done_pairs.clone(),
                     p.replaced,
+                    p.preparing,
+                    p.total_bytes,
+                    p.committed_bytes,
+                    p.item_base,
+                    p.item_size,
                 )
             };
             if !finished {
                 let lang = app.lang();
+                if preparing {
+                    dialog3.label.set_text(t(lang, Msg::Preparing));
+                    dialog3.bar.pulse();
+                    return glib::ControlFlow::Continue;
+                }
                 if current.is_empty() {
                     dialog3.label.set_text(t(lang, Msg::Preparing));
                 } else {
@@ -1215,7 +1322,17 @@ impl App {
                         .label
                         .set_text(&format!("{} — {}/{}", current, shown, total));
                 }
-                dialog3.bar.pulse();
+                let (fraction, pct) = compute_paste_progress(
+                    bytes_now,
+                    total_bytes,
+                    committed_bytes,
+                    item_base,
+                    item_size,
+                    done,
+                    total,
+                );
+                dialog3.bar.set_fraction(fraction);
+                dialog3.percent.set_text(&format!("{pct}%"));
                 return glib::ControlFlow::Continue;
             }
             dialog3.close();
@@ -3543,4 +3660,32 @@ pub fn register_actions(app: &Rc<App>) {
         });
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_paste_progress;
+
+    #[test]
+    fn byte_progress_percentages() {
+        // First of two 500-byte items, nothing copied yet.
+        assert_eq!(compute_paste_progress(0, 1000, 0, 0, 500, 0, 2).1, 0);
+        // A quarter of the first item copied.
+        assert_eq!(compute_paste_progress(250, 1000, 0, 0, 500, 0, 2).1, 25);
+        // Second item: 500 bytes committed, 200 of its 500 bytes copied.
+        assert_eq!(compute_paste_progress(700, 1000, 500, 500, 500, 1, 2).1, 70);
+        // Progress reported for one item is clamped to that item's size.
+        assert_eq!(compute_paste_progress(5000, 1000, 0, 0, 500, 0, 2).1, 50);
+        let (fraction, pct) = compute_paste_progress(1000, 1000, 500, 500, 500, 1, 2);
+        assert!((fraction - 1.0).abs() < 1e-9);
+        assert_eq!(pct, 100);
+    }
+
+    #[test]
+    fn item_count_fallback_when_total_bytes_is_zero() {
+        assert_eq!(compute_paste_progress(0, 0, 0, 0, 0, 0, 4).1, 0);
+        assert_eq!(compute_paste_progress(0, 0, 0, 0, 0, 1, 4).1, 25);
+        assert_eq!(compute_paste_progress(0, 0, 0, 0, 0, 3, 4).1, 75);
+        assert_eq!(compute_paste_progress(0, 0, 0, 0, 0, 4, 4).1, 100);
+    }
 }
