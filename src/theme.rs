@@ -1112,4 +1112,205 @@ window.dark.amoled.dialog-window .titlebar {
 .sidebar row image.sidebar-icon-trash, .dark .sidebar row image.sidebar-icon-trash, .dark.amoled .sidebar row image.sidebar-icon-trash { color: #f87171; }
 .sidebar row image.sidebar-icon-default, .dark .sidebar row image.sidebar-icon-default, .dark.amoled .sidebar row image.sidebar-icon-default { color: #94a3b8; }
 
+
+/* ---------- Dolphin-style Properties window ---------- */
+.properties-window .prop-root { background-color: transparent; }
+.prop-tabs {
+  background-color: #eceff2;
+  border-bottom: 1px solid #d0d5da;
+}
+.prop-tab {
+  min-height: 36px;
+  padding: 0 6px;
+  margin: 0;
+  border: none;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.prop-tab:hover { background-color: #e2e6ea; }
+.prop-tab.active { background-color: #f5f6f7; border-bottom-color: #2f8fe0; }
+.prop-tab label { font-size: 12.5px; font-weight: 500; color: #4a5158; }
+.prop-tab.active label { color: #0b5fa5; font-weight: 600; }
+.prop-stack { background-color: transparent; }
+.prop-page { padding: 16px 20px 8px 20px; }
+.prop-general-head { margin-bottom: 2px; }
+.prop-big-icon { color: #4a6a8a; }
+.prop-name { font-size: 15px; font-weight: 600; color: #1f1f1f; }
+.properties-window entry {
+  min-height: 28px;
+  padding: 0 6px;
+  border: 1px solid #c4c9ce;
+  border-radius: 4px;
+  background-color: #ffffff;
+  background-image: none;
+  color: #1f1f1f;
+  font-size: 12.5px;
+  box-shadow: none;
+}
+.properties-window entry:focus-within { border-color: #2f8fe0; }
+.properties-window entry.prop-name-entry { min-height: 32px; font-size: 13px; }
+.properties-window entry.prop-checksum-result { font-family: monospace; font-size: 11px; min-height: 26px; }
+.properties-window entry.checksum-failed { color: #c03645; }
+.properties-window combobox button {
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid #c4c9ce;
+  border-radius: 4px;
+  background-color: #ffffff;
+  background-image: none;
+  color: #1f1f1f;
+  font-size: 12.5px;
+  box-shadow: none;
+}
+.properties-window combobox button:hover { background-color: #eef1f4; }
+.properties-window combobox arrow { color: #4a5158; -gtk-icon-size: 12px; }
+.properties-window checkbutton { font-size: 12.5px; color: #2a2f34; }
+.properties-window checkbutton check {
+  border: 1px solid #b8bec4;
+  border-radius: 3px;
+  background-color: #ffffff;
+  background-image: none;
+}
+.properties-window checkbutton check:checked {
+  background-color: #2f8fe0;
+  border-color: #2f8fe0;
+  color: #ffffff;
+}
+.prop-key { font-size: 12.5px; color: #5a626a; }
+.prop-value { font-size: 12.5px; color: #1f1f1f; }
+.prop-row { min-height: 24px; }
+.prop-section-title { font-size: 14px; font-weight: 700; color: #1f1f1f; }
+.prop-note { font-size: 12.5px; color: #3c444c; }
+.prop-error { font-size: 12px; font-weight: 500; color: #c03645; }
+.prop-footer {
+  padding: 10px 16px 12px 16px;
+  border-top: 1px solid #d0d5da;
+  background-color: transparent;
+}
+.prop-action-btn { min-width: 88px; }
+.prop-calc-btn { min-height: 27px; padding: 0 10px; font-size: 12px; }
+.prop-check-alg { font-size: 12.5px; font-weight: 600; color: #2a2f34; }
+.checksum-block { margin-bottom: 4px; }
+.checksum-status { font-size: 12px; font-weight: 600; }
+.checksum-status.checksum-match { color: #1a7f37; }
+.checksum-status.checksum-mismatch { color: #c03645; }
+.prop-star {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  margin: 0 1px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+  font-size: 18px;
+  color: #9a9a9a;
+}
+.prop-star:hover { background-color: #e8eaed; }
+.prop-star.active { color: #e5a50a; }
+.prop-comment-scroll {
+  border: 1px solid #c4c9ce;
+  border-radius: 4px;
+  background-color: #ffffff;
+}
+.prop-comment, .prop-comment text {
+  background-color: transparent;
+  color: #1f1f1f;
+  font-size: 12.5px;
+}
+.prop-tag-icon { color: #5a626a; }
+.prop-app-icon { color: #4a6a8a; }
+.properties-window .prop-app-row {
+  padding: 7px 10px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  box-shadow: none;
+}
+.properties-window .prop-app-row:hover { background-color: #e8eaed; }
+.prop-app-name { font-size: 12.5px; font-weight: 600; color: #1f1f1f; }
+.prop-app-desc { font-size: 11.5px; color: #666e76; }
+.prop-app-list { background: transparent; }
+.prop-advanced-root { padding: 16px 18px 14px 18px; }
+.prop-advanced-head { font-size: 12px; font-weight: 700; color: #4a5158; }
+
+/* Dark properties */
+.dark .prop-tabs { background-color: #1e2124; border-bottom-color: #3a4046; }
+.dark .prop-tab:hover { background-color: #2b3034; }
+.dark .prop-tab.active { background-color: #232629; border-bottom-color: #3daee9; }
+.dark .prop-tab label { color: #c0c6cc; }
+.dark .prop-tab.active label { color: #8fd3ff; }
+.dark .prop-name { color: #f2f2f2; }
+.dark .prop-big-icon { color: #9fc7ea; }
+.dark.properties-window entry,
+.dark.properties-window combobox button {
+  background-color: #181b1e;
+  border-color: #474e55;
+  color: #f0f0f0;
+}
+.dark.properties-window combobox button:hover { background-color: #2a3035; }
+.dark.properties-window combobox arrow { color: #c0c6cc; }
+.dark.properties-window checkbutton { color: #e0e0e0; }
+.dark.properties-window checkbutton check {
+  background-color: #181b1e;
+  border-color: #5a626a;
+}
+.dark.properties-window checkbutton check:checked {
+  background-color: #3daee9;
+  border-color: #3daee9;
+  color: #042333;
+}
+.dark .prop-key { color: #a0a6ac; }
+.dark .prop-value { color: #f0f0f0; }
+.dark .prop-section-title { color: #f2f2f2; }
+.dark .prop-note { color: #c0c6cc; }
+.dark .prop-error { color: #e0707c; }
+.dark .prop-footer { border-top-color: #3a4046; }
+.dark .prop-comment-scroll { background-color: #181b1e; border-color: #474e55; }
+.dark .prop-comment, .dark .prop-comment text { color: #f0f0f0; }
+.dark .prop-star { color: #8a8f94; }
+.dark .prop-star:hover { background-color: #30363b; }
+.dark .prop-star.active { color: #f5c451; }
+.dark .checksum-status.checksum-match { color: #7ee787; }
+.dark .checksum-status.checksum-mismatch { color: #ff8b94; }
+.dark.properties-window entry.checksum-failed { color: #ff8b94; }
+.dark.properties-window .prop-app-row:hover { background-color: #30363b; }
+.dark .prop-app-name { color: #f0f0f0; }
+.dark .prop-app-desc { color: #a0a6ac; }
+.dark .prop-tag-icon, .dark .prop-app-icon { color: #c0c6cc; }
+.dark .prop-advanced-head { color: #c0c6cc; }
+.dark .prop-check-alg { color: #e0e0e0; }
+
+/* AMOLED properties */
+.dark.amoled .prop-tabs { background-color: #0b0b0b; border-bottom-color: #262626; }
+.dark.amoled .prop-tab:hover { background-color: #191919; }
+.dark.amoled .prop-tab.active { background-color: #141414; border-bottom-color: #4cc2ff; }
+.dark.amoled .prop-tab label { color: #a8a8a8; }
+.dark.amoled .prop-tab.active label { color: #8fd3ff; }
+.dark.amoled.properties-window entry,
+.dark.amoled.properties-window combobox button,
+.dark.amoled .prop-comment-scroll {
+  background-color: #0c0c0c;
+  border-color: #303030;
+  color: #f2f2f2;
+}
+.dark.amoled.properties-window combobox button:hover { background-color: #1c1c1c; }
+.dark.amoled.properties-window checkbutton check {
+  background-color: #0c0c0c;
+  border-color: #404040;
+}
+.dark.amoled.properties-window checkbutton check:checked {
+  background-color: #3daee9;
+  border-color: #3daee9;
+  color: #042333;
+}
+.dark.amoled .prop-footer { border-top-color: #262626; }
+.dark.amoled .prop-section-title, .dark.amoled .prop-name { color: #f5f5f5; }
+.dark.amoled .prop-note { color: #c4c4c4; }
+.dark.amoled .prop-star:hover { background-color: #222222; }
+.dark.amoled.properties-window .prop-app-row:hover { background-color: #222222; }
+.dark.amoled .prop-tag-icon, .dark.amoled .prop-app-icon { color: #a8a8a8; }
+
 "#;

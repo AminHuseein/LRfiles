@@ -39,6 +39,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.2.0" date="2027-01-01">
+      <description>
+        <p>Adds a Dolphin-style tabbed Properties window with interactive rename, permissions and ownership editing, checksum calculation and metadata editing.</p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-31">
       <description>
         <p>Adds the AMOLED theme, Compact Native dialogs, inline rename, type-ahead selection, startup location, resizable details columns and sidebar polish.</p>

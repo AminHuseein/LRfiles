@@ -327,6 +327,12 @@ fn labels_in(widget: &impl IsA<gtk::Widget>) -> Vec<gtk::Label> {
     out
 }
 
+fn find_button_label(widget: &impl IsA<gtk::Widget>, label: &str) -> Option<gtk::Button> {
+    descendants::<gtk::Button>(widget)
+        .into_iter()
+        .find(|b| labels_in(b).iter().any(|l| l.text() == label))
+}
+
 /// Simulate the pointer entering a popup row by emitting the motion
 /// controller's `enter` signal — the same signal GTK sends on real hover.
 fn hover_menu_row(root: &Rc<crate::popup::Popup>, label: &str) -> bool {
@@ -1291,11 +1297,24 @@ pub fn run(app: &Rc<App>) -> i32 {
         let ok = h.pump_until(3000, || win.is_realized() && win.width() > 100);
         h.settle(350);
         h.check("properties window opens (file)", ok, format!("{}x{}", win.width(), win.height()));
+        let prop_labels: Vec<String> = labels_in(&win).iter().map(|l| l.text().to_string()).collect();
+        let tabs_ok = ["General", "Permissions", "Checksums", "Details"]
+            .iter()
+            .all(|name| prop_labels.iter().any(|s| s == name));
+        let name_entry_ok = descendants::<gtk::Entry>(&win)
+            .iter()
+            .any(|e| e.has_css_class("prop-name-entry") && e.text() == "report.txt");
+        h.check(
+            "properties window shows Dolphin tabs and editable file name",
+            tabs_ok && name_entry_ok,
+            format!("tabs={tabs_ok} name_entry={name_entry_ok}"),
+        );
         h.shot_widget("08_en_properties_file.png", &win);
         win.close();
         h.settle(150);
     } else {
         h.check("properties window opens (file)", false, "no window");
+        h.check("properties window shows Dolphin tabs and editable file name", false, "no window");
     }
     app.select_names(&["Photos"]);
     let entries = app.selected_entries();
@@ -1314,6 +1333,343 @@ pub fn run(app: &Rc<App>) -> i32 {
         h.settle(150);
     } else {
         h.check("properties window opens (folder)", false, "no window");
+    }
+
+    // ------------------------------------------------------------------
+    // Dolphin-style Properties: permissions, checksums, details & rename
+    // ------------------------------------------------------------------
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let pfile = fixture.join("prop_test.txt");
+        fs::write(&pfile, b"Property interaction test\n").unwrap();
+        app.navigate(Location::Local(fixture.clone()), true);
+        h.settle(150);
+        app.select_names(&["prop_test.txt"]);
+        let entries = app.selected_entries();
+        if let Some(win) = app.open_properties(entries) {
+            let mapped = h.pump_until(3000, || win.is_realized() && win.width() > 100);
+            h.settle(250);
+            let tabs_ok = ["General", "Permissions", "Checksums", "Details"]
+                .iter()
+                .all(|name| labels_in(&win).iter().any(|l| l.text() == *name));
+            let name_ok = descendants::<gtk::Entry>(&win)
+                .iter()
+                .any(|e| e.has_css_class("prop-name-entry") && e.text() == "prop_test.txt");
+            let has_open_with = labels_in(&win)
+                .iter()
+                .any(|l| l.text() == t(Lang::En, Msg::OpenWith));
+            h.check(
+                "properties window has General/Permissions/Checksums/Details tabs and editable name",
+                mapped && tabs_ok && name_ok && has_open_with,
+                format!("mapped={mapped} tabs={tabs_ok} name={name_ok} open_with={has_open_with}"),
+            );
+
+            // Open with → Change opens the application chooser.
+            let change_btn = descendants::<gtk::Button>(&win)
+                .into_iter()
+                .find(|b| b.has_css_class("prop-change-btn"));
+            let mut chooser_opened = false;
+            if let Some(btn) = &change_btn {
+                btn.emit_clicked();
+                chooser_opened = h.pump_until(1500, || {
+                    gtk::Window::list_toplevels()
+                        .into_iter()
+                        .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                        .any(|w| {
+                            w.is_visible()
+                                && w.title().as_deref() == Some(t(Lang::En, Msg::OpenWithTitle))
+                        })
+                });
+                h.settle(80);
+                if let Some(ch) = gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                    .find(|w| {
+                        w.is_visible()
+                            && w.title().as_deref() == Some(t(Lang::En, Msg::OpenWithTitle))
+                    })
+                {
+                    ch.close();
+                }
+                h.settle(100);
+            }
+            h.check(
+                "Open with Change button opens the application chooser",
+                change_btn.is_some() && chooser_opened,
+                format!("button={} opened={chooser_opened}", change_btn.is_some()),
+            );
+
+            // Permissions tab.
+            if let Some(tab) = find_button_label(&win, "Permissions") {
+                tab.emit_clicked();
+            }
+            h.settle(120);
+            h.shot_widget("45_en_properties_permissions.png", &win);
+            let owner_combo = descendants::<gtk::ComboBoxText>(&win)
+                .into_iter()
+                .find(|c| c.has_css_class("perm-rw-owner"));
+            let exec_check = descendants::<gtk::CheckButton>(&win)
+                .into_iter()
+                .find(|c| c.has_css_class("perm-exec"));
+            let adv_btn = descendants::<gtk::Button>(&win)
+                .into_iter()
+                .find(|b| b.has_css_class("perm-advanced"));
+            let perms_ui_ok = owner_combo.is_some() && exec_check.is_some() && adv_btn.is_some();
+            let mut adv_opened = false;
+            if let Some(btn) = &adv_btn {
+                btn.emit_clicked();
+                adv_opened = h.pump_until(1500, || {
+                    gtk::Window::list_toplevels()
+                        .into_iter()
+                        .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                        .any(|w| {
+                            w.is_visible()
+                                && w.title().as_deref()
+                                    == Some(t(Lang::En, Msg::AdvancedPermissions))
+                        })
+                });
+                h.settle(80);
+                if let Some(adv) = gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                    .find(|w| {
+                        w.is_visible()
+                            && w.title().as_deref()
+                                == Some(t(Lang::En, Msg::AdvancedPermissions))
+                    })
+                {
+                    adv.close();
+                }
+                h.settle(100);
+            }
+            if let Some(combo) = &owner_combo {
+                combo.set_active_id(Some("4"));
+            }
+            if let Some(check) = &exec_check {
+                check.set_active(true);
+            }
+            h.settle(80);
+            if let Some(btn) = find_button_label(&win, "OK") {
+                btn.emit_clicked();
+            }
+            let closed = h.pump_until(1500, || !win.is_visible());
+            h.settle(100);
+            let mode = fs::metadata(&pfile)
+                .map(|m| m.permissions().mode() & 0o777)
+                .unwrap_or(0);
+            h.check(
+                "Permissions tab changes access mode and Execute, Advanced dialog opens",
+                perms_ui_ok && adv_opened && closed && mode == 0o555,
+                format!("ui={perms_ui_ok} adv={adv_opened} closed={closed} mode={mode:o}"),
+            );
+            let _ = fs::set_permissions(&pfile, fs::Permissions::from_mode(0o644));
+
+            // Checksums tab + Details metadata.
+            app.select_names(&["prop_test.txt"]);
+            let entries = app.selected_entries();
+            if let Some(win) = app.open_properties(entries) {
+                let _ = h.pump_until(3000, || win.is_realized() && win.width() > 100);
+                h.settle(180);
+                if let Some(tab) = find_button_label(&win, "Checksums") {
+                    tab.emit_clicked();
+                }
+                h.settle(100);
+                let expected_hash = {
+                    let mut cs = glib::Checksum::new(glib::ChecksumType::Sha256).unwrap();
+                    cs.update(b"Property interaction test\n");
+                    cs.string().unwrap()
+                };
+                let calc = descendants::<gtk::Button>(&win)
+                    .into_iter()
+                    .find(|b| b.has_css_class("checksum-calc-sha256"));
+                if let Some(btn) = &calc {
+                    btn.emit_clicked();
+                }
+                let result_entry = descendants::<gtk::Entry>(&win)
+                    .into_iter()
+                    .find(|e| e.has_css_class("checksum-result-sha256"));
+                let computed = h.pump_until(3000, || {
+                    result_entry
+                        .as_ref()
+                        .map(|e| {
+                            gtk::prelude::WidgetExt::is_visible(e) && e.text() == expected_hash
+                        })
+                        .unwrap_or(false)
+                });
+                let expected_entry = descendants::<gtk::Entry>(&win)
+                    .into_iter()
+                    .find(|e| e.has_css_class("checksum-expected"));
+                let mut matches_ok = false;
+                let mut mismatch_ok = false;
+                if let Some(exp) = &expected_entry {
+                    exp.set_text(&expected_hash);
+                    h.settle(100);
+                    matches_ok = descendants::<gtk::Label>(&win).iter().any(|l| {
+                        l.has_css_class("checksum-match")
+                            && l.text() == t(Lang::En, Msg::ChecksumMatches)
+                            && gtk::prelude::WidgetExt::is_visible(l)
+                    });
+                    h.shot_widget("46_en_properties_checksums.png", &win);
+                    exp.set_text("0000000000000000000000000000000000000000000000000000000000000000");
+                    h.settle(100);
+                    mismatch_ok = descendants::<gtk::Label>(&win).iter().any(|l| {
+                        l.has_css_class("checksum-mismatch")
+                            && l.text() == t(Lang::En, Msg::ChecksumMismatch)
+                            && gtk::prelude::WidgetExt::is_visible(l)
+                    });
+                    exp.set_text("");
+                }
+                h.check(
+                    "Checksums tab calculates SHA-256 and compares expected checksum",
+                    calc.is_some() && computed && matches_ok && mismatch_ok,
+                    format!(
+                        "calc={} computed={computed} match={matches_ok} mismatch={mismatch_ok}",
+                        calc.is_some()
+                    ),
+                );
+
+                if let Some(tab) = find_button_label(&win, "Details") {
+                    tab.emit_clicked();
+                }
+                h.settle(120);
+                let tags_entry = descendants::<gtk::Entry>(&win)
+                    .into_iter()
+                    .find(|e| e.has_css_class("prop-tags-entry"));
+                let stars: Vec<gtk::Button> = descendants::<gtk::Button>(&win)
+                    .into_iter()
+                    .filter(|b| b.has_css_class("prop-star"))
+                    .collect();
+                let comment = descendants::<gtk::TextView>(&win)
+                    .into_iter()
+                    .find(|v| v.has_css_class("prop-comment"));
+                if let Some(te) = &tags_entry {
+                    te.set_text("work, urgent");
+                }
+                if stars.len() >= 4 {
+                    stars[3].emit_clicked();
+                }
+                if let Some(cv) = &comment {
+                    cv.buffer().set_text("Remember this file");
+                }
+                h.settle(120);
+                h.shot_widget("47_en_properties_details.png", &win);
+                if let Some(btn) = find_button_label(&win, "OK") {
+                    btn.emit_clicked();
+                }
+                let closed = h.pump_until(1500, || !win.is_visible());
+                h.settle(100);
+                app.select_names(&["prop_test.txt"]);
+                let entries2 = app.selected_entries();
+                let mut persisted = false;
+                let mut reopened_win = None;
+                if let Some(win2) = app.open_properties(entries2) {
+                    let _ = h.pump_until(3000, || win2.is_realized() && win2.width() > 100);
+                    h.settle(150);
+                    if let Some(tab) = find_button_label(&win2, "Details") {
+                        tab.emit_clicked();
+                    }
+                    h.settle(100);
+                    let tags = descendants::<gtk::Entry>(&win2)
+                        .into_iter()
+                        .find(|e| e.has_css_class("prop-tags-entry"))
+                        .map(|e| e.text().to_string())
+                        .unwrap_or_default();
+                    let active_stars = descendants::<gtk::Button>(&win2)
+                        .into_iter()
+                        .filter(|b| b.has_css_class("prop-star") && b.has_css_class("active"))
+                        .count();
+                    let comment_text = descendants::<gtk::TextView>(&win2)
+                        .into_iter()
+                        .find(|v| v.has_css_class("prop-comment"))
+                        .map(|v| {
+                            let b = v.buffer();
+                            b.text(&b.start_iter(), &b.end_iter(), false).to_string()
+                        })
+                        .unwrap_or_default();
+                    persisted = tags == "work, urgent"
+                        && active_stars == 4
+                        && comment_text == "Remember this file";
+                    reopened_win = Some(win2);
+                }
+                h.check(
+                    "Details tab saves and reloads tags, rating and comment",
+                    tags_entry.is_some()
+                        && stars.len() == 5
+                        && comment.is_some()
+                        && closed
+                        && persisted,
+                    format!(
+                        "tags={} stars={} comment={} closed={closed} persisted={persisted}",
+                        tags_entry.is_some(),
+                        stars.len(),
+                        comment.is_some()
+                    ),
+                );
+                if let Some(wn) = reopened_win {
+                    wn.close();
+                }
+                h.settle(100);
+            }
+
+            // Rename through the General tab filename field.
+            app.select_names(&["prop_test.txt"]);
+            let entries = app.selected_entries();
+            if let Some(win) = app.open_properties(entries) {
+                let _ = h.pump_until(3000, || win.is_realized() && win.width() > 100);
+                h.settle(150);
+                let name_entry = descendants::<gtk::Entry>(&win)
+                    .into_iter()
+                    .find(|e| e.has_css_class("prop-name-entry"));
+                if let Some(ne) = &name_entry {
+                    ne.set_text("prop_renamed.txt");
+                }
+                if let Some(btn) = find_button_label(&win, "OK") {
+                    btn.emit_clicked();
+                }
+                let renamed_ok = h.pump_until(2000, || {
+                    fixture.join("prop_renamed.txt").is_file()
+                        && !fixture.join("prop_test.txt").exists()
+                        && !win.is_visible()
+                });
+                h.check(
+                    "General tab renames the file on OK",
+                    name_entry.is_some() && renamed_ok,
+                    format!("name={} renamed={renamed_ok}", name_entry.is_some()),
+                );
+                h.settle(100);
+            }
+        } else {
+            h.check(
+                "properties window has General/Permissions/Checksums/Details tabs and editable name",
+                false,
+                "no properties window",
+            );
+            h.check(
+                "Open with Change button opens the application chooser",
+                false,
+                "no properties window",
+            );
+            h.check(
+                "Permissions tab changes access mode and Execute, Advanced dialog opens",
+                false,
+                "no properties window",
+            );
+            h.check(
+                "Checksums tab calculates SHA-256 and compares expected checksum",
+                false,
+                "no properties window",
+            );
+            h.check(
+                "Details tab saves and reloads tags, rating and comment",
+                false,
+                "no properties window",
+            );
+            h.check("General tab renames the file on OK", false, "no properties window");
+        }
+        let _ = fs::remove_file(fixture.join("prop_renamed.txt"));
+        let _ = fs::remove_file(fixture.join("prop_test.txt"));
+        app.refresh_current(false, None);
+        h.settle(120);
     }
 
     // ------------------------------------------------------------------
@@ -2272,7 +2628,10 @@ pub fn run(app: &Rc<App>) -> i32 {
             "properties dialog in Arabic is RTL",
             ok && win.direction() == gtk::TextDirection::Rtl
                 && labels.iter().any(|s| s == t(Lang::Ar, Msg::Type))
-                && labels.iter().any(|s| s == t(Lang::Ar, Msg::Close)),
+                && labels.iter().any(|s| s == t(Lang::Ar, Msg::OK))
+                && labels.iter().any(|s| s == t(Lang::Ar, Msg::Cancel))
+                && labels.iter().any(|s| s == t(Lang::Ar, Msg::Permissions))
+                && labels.iter().any(|s| s == t(Lang::Ar, Msg::Checksums)),
             format!("dir={:?} labels={labels:?}", win.direction()),
         );
         h.shot_widget("21_ar_properties.png", &win);

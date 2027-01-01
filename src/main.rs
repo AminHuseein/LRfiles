@@ -14,6 +14,7 @@ mod fsops;
 mod i18n;
 mod model;
 mod popup;
+mod properties;
 mod selftest;
 mod tabs;
 mod theme;

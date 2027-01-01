@@ -2,6 +2,18 @@
 
 All notable changes to LRfiles are documented in this file.
 
+## [1.2.0] - 2027-01-01
+
+### Added
+
+- **Dolphin-style Properties window (`Alt+Enter`)**: four themed tabs for a single local item, replacing the old single-pane properties window.
+  - **General:** large icon, editable filename (renamed on OK), type, **Open with** default application with **Change…** application chooser, location, size and exact bytes, size on disk, created/modified/accessed timestamps; folders keep async recursive size + item count.
+  - **Permissions:** Owner / Group / Others access dropdowns (Can View & Modify, Can View Only, Can Modify Only, No Access), **Allow executing file as program** checkbox, working **Advanced Permissions** dialog (per-class Read/Write/Execute plus SUID/SGID/Sticky), and **Ownership** user/group selectors (with `pkexec` fallback when changing owner needs administrator rights).
+  - **Checksums:** expected checksum field with **Paste**, async **Calculate** buttons for MD5, SHA1, SHA256 and SHA512 with selectable hash results, and a live **Checksum matches / does not match** indicator.
+  - **Details:** type, size, dates, editable **Tags**, 5-star **Rating** and **Comment**, persisted per path in `$XDG_DATA_HOME/lrfiles/metadata.json` and restored when reopened.
+  - Fully localised in Arabic (RTL mirrored) and styled for Light, Dark and AMOLED; **OK** applies changes, **Cancel/Esc** closes without them; errors are shown inline.
+- Added GUI self-test coverage for all Properties tabs and interactions (258 checks, 46 screenshots) and new properties screenshots.
+
 ## [1.1.0] - 2026-12-31
 
 ### Added

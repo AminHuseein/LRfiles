@@ -14,7 +14,7 @@ This creates the release tarball and `dist/aur/lrfiles-bin/PKGBUILD` +
 files from an existing tarball:
 
 ```bash
-./packaging/build-aur.sh dist/lrfiles-1.1.0-linux-amd64.tar.gz 1.1.0
+./packaging/build-aur.sh dist/lrfiles-1.2.0-linux-amd64.tar.gz 1.2.0
 ```
 
 The PKGBUILD downloads:
@@ -46,7 +46,7 @@ AUR package.
    cp ../LRfiles/dist/aur/lrfiles-bin/PKGBUILD .
    cp ../LRfiles/dist/aur/lrfiles-bin/.SRCINFO .
    git add PKGBUILD .SRCINFO
-   git commit -m "lrfiles-bin 1.1.0-1"
+   git commit -m "lrfiles-bin 1.2.0-1"
    git push
    ```
 
